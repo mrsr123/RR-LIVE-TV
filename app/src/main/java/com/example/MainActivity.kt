@@ -7,14 +7,15 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.view.KeyEvent
 import android.view.WindowManager
+import android.webkit.WebView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.SystemBarStyle
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -28,7 +29,6 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.data.AppLanguage
 import com.example.data.AppMode
 import com.example.ui.RrViewModel
 import com.example.ui.components.MaintenanceOverlay
@@ -36,17 +36,19 @@ import com.example.ui.components.ModeSelectorScreen
 import com.example.ui.components.ModeSwitchDialog
 import com.example.ui.components.NoticeOverlay
 import com.example.ui.components.PopupAdOverlay
-import com.example.ui.mobile.MobilePlayerScreen
+import com.example.ui.components.RrWebViewContainer
 import com.example.ui.theme.RrLiveTvTheme
 import com.example.ui.theme.RrObsidian
-import com.example.ui.tv.TvPlayerScreen
 
 class MainActivity : ComponentActivity() {
 
   private val viewModel: RrViewModel by viewModels()
 
-  private var isMobileFullscreen by mutableStateOf(false)
+  private var activeWebView: WebView? = null
+  private var isHtmlFullscreen by mutableStateOf(false)
+  private var isHtmlTextInputActive = false
   private var lastBackPressedMs = 0L
+  private var lastImmersiveApplied: Boolean? = null
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
@@ -62,24 +64,53 @@ class MainActivity : ComponentActivity() {
     }
     window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
+    onBackPressedDispatcher.addCallback(
+      this,
+      object : OnBackPressedCallback(true) {
+        override fun handleOnBackPressed() {
+          val state = viewModel.uiState.value
+          if (state.showModeSwitcherDialog) {
+            viewModel.dismissModeSwitcher()
+            return
+          }
+          if (state.activeNotice != null && !state.isMaintenanceActive) {
+            viewModel.dismissNotice()
+            return
+          }
+          if (state.activeAd != null && !state.isMaintenanceActive) {
+            viewModel.dismissAd()
+            return
+          }
+          if (state.isMaintenanceActive && !state.showModeSelector) {
+            finish()
+            return
+          }
+          val wv = activeWebView
+          if (wv != null && state.selectedMode != null && !state.showModeSelector) {
+            wv.evaluateJavascript("window.__rrHandleBack ? window.__rrHandleBack() : false") { result ->
+              if (result == "true") {
+                return@evaluateJavascript
+              }
+              handleDoubleBackExit()
+            }
+          } else {
+            handleDoubleBackExit()
+          }
+        }
+      },
+    )
+
     setContent {
       val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
-      val m3uFilePicker =
-        rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-          if (uri != null) {
-            viewModel.applyCustomFileUri(uri)
-          }
-        }
-
-      LaunchedEffect(uiState.selectedMode, uiState.showModeSelector, isMobileFullscreen) {
+      LaunchedEffect(uiState.selectedMode, uiState.showModeSelector, isHtmlFullscreen) {
         val targetOrientation =
           when {
             uiState.showModeSelector || uiState.selectedMode == null ->
               ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             uiState.selectedMode == AppMode.TV ->
               ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-            isMobileFullscreen ->
+            isHtmlFullscreen ->
               ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             else ->
               ActivityInfo.SCREEN_ORIENTATION_SENSOR
@@ -90,7 +121,7 @@ class MainActivity : ComponentActivity() {
 
         val immersive =
           !uiState.showModeSelector &&
-            (uiState.selectedMode == AppMode.TV || isMobileFullscreen)
+            (uiState.selectedMode == AppMode.TV || isHtmlFullscreen)
         applySystemBarsVisibility(immersive)
       }
 
@@ -100,95 +131,37 @@ class MainActivity : ComponentActivity() {
           if (uiState.showModeSelector || currentMode == null) {
             ModeSelectorScreen(
               onSelectMode = { mode ->
-                isMobileFullscreen = false
+                isHtmlFullscreen = false
+                isHtmlTextInputActive = false
                 viewModel.selectMode(mode)
               },
             )
           } else {
-            when (currentMode) {
-              AppMode.MOBILE ->
-                MobilePlayerScreen(
-                  state = uiState,
-                  playerController = viewModel.playerController,
-                  isFullscreen = isMobileFullscreen,
-                  onFullscreenChanged = { fs -> isMobileFullscreen = fs },
-                  onSelectChannel = { ch -> viewModel.playChannel(ch) },
-                  onNextChannel = { viewModel.nextChannel() },
-                  onPrevChannel = { viewModel.prevChannel() },
-                  onTogglePlayPause = { viewModel.togglePlayPause() },
-                  onRefreshCurrent = { viewModel.refreshCurrentChannel() },
-                  onCycleRatio = { viewModel.cycleAspectRatio() },
-                  onToggleFavorite = { ch -> viewModel.toggleFavorite(ch) },
-                  onSelectCategory = { cat -> viewModel.setCategory(cat) },
-                  onSearchQueryChange = { q -> viewModel.setSearchQuery(q) },
-                  onToggleGridView = { viewModel.setGridView(!uiState.isGridView) },
-                  onRefreshPlaylist = { viewModel.refreshPlaylistNow() },
-                  onOpenCustomUrl = { url -> viewModel.applyCustomUrl(url) },
-                  onPickM3uFile = {
-                    m3uFilePicker.launch(
-                      arrayOf(
-                        "audio/x-mpegurl",
-                        "application/vnd.apple.mpegurl",
-                        "application/x-mpegurl",
-                        "text/plain",
-                        "*/*",
-                      ),
-                    )
-                  },
-                  onResetDefaultPlaylist = { viewModel.resetDefaultPlaylist() },
-                  onLanguageChange = { lang -> viewModel.setLanguage(lang) },
-                  onToggleAutoPlay = { enabled -> viewModel.setAutoPlay(enabled) },
-                  onSwitchMode = { viewModel.openModeSwitcher() },
-                  onSelectTheme = { id -> viewModel.setTheme(id) },
-                  onClearAllData = { viewModel.clearAllUserData() },
-                  onOpenTelegram = { openExternalUrl(TELEGRAM_URL) },
-                  onRootBackPressed = { handleDoubleBackExit() },
-                )
-
-              AppMode.TV ->
-                TvPlayerScreen(
-                  state = uiState,
-                  playerController = viewModel.playerController,
-                  onSelectChannel = { ch -> viewModel.playChannel(ch) },
-                  onNextChannel = { viewModel.nextChannel(showFeedback = false) },
-                  onPrevChannel = { viewModel.prevChannel(showFeedback = false) },
-                  onRefreshCurrent = { viewModel.refreshCurrentChannel() },
-                  onCycleRatio = { viewModel.cycleAspectRatio() },
-                  onToggleFavorite = { ch -> viewModel.toggleFavorite(ch) },
-                  onSelectCategory = { cat -> viewModel.setCategory(cat) },
-                  onSearchQueryChange = { q -> viewModel.setSearchQuery(q) },
-                  onRefreshPlaylist = { viewModel.refreshPlaylistNow() },
-                  onOpenCustomUrl = { url -> viewModel.applyCustomUrl(url) },
-                  onPickM3uFile = {
-                    m3uFilePicker.launch(
-                      arrayOf(
-                        "audio/x-mpegurl",
-                        "application/vnd.apple.mpegurl",
-                        "application/x-mpegurl",
-                        "text/plain",
-                        "*/*",
-                      ),
-                    )
-                  },
-                  onResetDefaultPlaylist = { viewModel.resetDefaultPlaylist() },
-                  onToggleLanguage = {
-                    val next =
-                      if (uiState.language == AppLanguage.BN) AppLanguage.EN else AppLanguage.BN
-                    viewModel.setLanguage(next)
-                  },
-                  onSwitchMode = { viewModel.openModeSwitcher() },
-                  onClearAllData = { viewModel.clearAllUserData() },
-                  onOpenTelegram = { openExternalUrl(TELEGRAM_URL) },
-                  onRootBackPressed = { handleDoubleBackExit() },
-                )
-            }
+            RrWebViewContainer(
+              mode = currentMode,
+              rawConfigJson = uiState.rawConfigJson,
+              isPausedByOverlay = uiState.shouldPausePlayback,
+              isFullscreen = isHtmlFullscreen,
+              onSwitchMode = { viewModel.openModeSwitcher() },
+              onOpenExternalUrl = { url -> openExternalUrl(url) },
+              onFullscreenChanged = { fs -> isHtmlFullscreen = fs },
+              onInputActiveChanged = { active -> isHtmlTextInputActive = active },
+              onExitRequested = { finish() },
+              onWebViewReady = { wv -> activeWebView = wv },
+              onWebViewDisposed = { disposed ->
+                if (activeWebView === disposed) {
+                  activeWebView = null
+                }
+              },
+            )
           }
 
           if (uiState.showModeSwitcherDialog) {
             ModeSwitchDialog(
               currentMode = uiState.selectedMode,
               onSelectMode = { mode ->
-                isMobileFullscreen = false
+                isHtmlFullscreen = false
+                isHtmlTextInputActive = false
                 viewModel.selectMode(mode)
               },
               onDismiss = { viewModel.dismissModeSwitcher() },
@@ -235,16 +208,79 @@ class MainActivity : ComponentActivity() {
 
   override fun onResume() {
     super.onResume()
+    activeWebView?.onResume()
+    activeWebView?.resumeTimers()
     val state = viewModel.uiState.value
-    val immersive =
-      !state.showModeSelector && (state.selectedMode == AppMode.TV || isMobileFullscreen)
+    val immersive = !state.showModeSelector && (state.selectedMode == AppMode.TV || isHtmlFullscreen)
     applySystemBarsVisibility(immersive)
+  }
+
+  override fun onPause() {
+    activeWebView?.onPause()
+    super.onPause()
   }
 
   override fun onStop() {
     viewModel.onAppBackgrounded()
     super.onStop()
   }
+
+  override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+    val state = viewModel.uiState.value
+    val hasComposeModal =
+      state.showModeSelector ||
+        state.showModeSwitcherDialog ||
+        state.isMaintenanceActive ||
+        state.activeNotice != null ||
+        state.activeAd != null
+
+    if (!hasComposeModal && state.selectedMode == AppMode.TV) {
+      if (event.keyCode == KeyEvent.KEYCODE_ESCAPE) {
+        if (event.action == KeyEvent.ACTION_UP) {
+          onBackPressedDispatcher.onBackPressed()
+        }
+        return true
+      }
+      if (
+        !isHtmlTextInputActive &&
+          activeWebView != null &&
+          isTvRemoteKey(event.keyCode)
+      ) {
+        val type =
+          when (event.action) {
+            KeyEvent.ACTION_DOWN -> "down"
+            KeyEvent.ACTION_UP -> "up"
+            else -> null
+          }
+        if (type != null) {
+          activeWebView?.evaluateJavascript(
+            "window.__rrOnTvKey && window.__rrOnTvKey('$type', ${event.keyCode});",
+            null,
+          )
+          return true
+        }
+      }
+    }
+    return super.dispatchKeyEvent(event)
+  }
+
+  private fun isTvRemoteKey(keyCode: Int): Boolean =
+    when (keyCode) {
+      KeyEvent.KEYCODE_DPAD_UP,
+      KeyEvent.KEYCODE_DPAD_DOWN,
+      KeyEvent.KEYCODE_DPAD_LEFT,
+      KeyEvent.KEYCODE_DPAD_RIGHT,
+      KeyEvent.KEYCODE_DPAD_CENTER,
+      KeyEvent.KEYCODE_ENTER,
+      KeyEvent.KEYCODE_NUMPAD_ENTER,
+      KeyEvent.KEYCODE_MENU,
+      KeyEvent.KEYCODE_CHANNEL_UP,
+      KeyEvent.KEYCODE_CHANNEL_DOWN,
+      KeyEvent.KEYCODE_INFO,
+      KeyEvent.KEYCODE_PROG_RED,
+      -> true
+      else -> false
+    }
 
   private fun handleDoubleBackExit() {
     val now = SystemClock.elapsedRealtime()
@@ -257,6 +293,8 @@ class MainActivity : ComponentActivity() {
   }
 
   private fun applySystemBarsVisibility(immersive: Boolean) {
+    if (lastImmersiveApplied == immersive) return
+    lastImmersiveApplied = immersive
     WindowCompat.setDecorFitsSystemWindows(window, false)
     val controller = WindowInsetsControllerCompat(window, window.decorView)
     if (immersive) {
@@ -285,9 +323,5 @@ class MainActivity : ComponentActivity() {
     try {
       startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(normalized)))
     } catch (_: Exception) {}
-  }
-
-  companion object {
-    private const val TELEGRAM_URL = "https://t.me/rrlivetv"
   }
 }

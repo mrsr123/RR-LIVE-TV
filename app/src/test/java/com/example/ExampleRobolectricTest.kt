@@ -2,11 +2,9 @@ package com.example
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
-import com.example.data.AppLanguage
 import com.example.data.AppMode
 import com.example.data.AppPreferences
 import com.example.data.DEFAULT_M3U_URL
-import com.example.data.M3uParser
 import com.example.data.RemoteConfigParser
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -40,38 +38,6 @@ class ExampleRobolectricTest {
 
     prefs.setAppMode(AppMode.MOBILE)
     assertEquals(AppMode.MOBILE, prefs.getAppMode())
-
-    prefs.setLanguage(AppLanguage.EN)
-    assertEquals(AppLanguage.EN, prefs.getLanguage())
-
-    prefs.setFavoriteKeys(listOf("somoy", "gtv"))
-    assertEquals(listOf("somoy", "gtv"), prefs.getFavoriteKeys())
-  }
-
-  @Test
-  fun `m3u parser parses EXTINF groups logos and pipe headers cleanly`() {
-    val sample =
-      "\uFEFF#EXTM3U\n" +
-        "#EXTINF:-1 tvg-logo=\"https://img.example/1.png\" group-title=\"News\",01. Somoy TV HD\n" +
-        "https://stream.example.com/somoy/index.m3u8|User-Agent=CustomUA&Referer=https://ref.example\n" +
-        "#EXTGRP:Sports\n" +
-        "#EXTINF:-1,T Sports Live\n" +
-        "https://stream.example.com/tsports.m3u8\n"
-
-    val parsed = M3uParser.parse(sample)
-    assertEquals(2, parsed.size)
-
-    assertEquals("01. Somoy TV HD", parsed[0].name)
-    assertEquals("News", parsed[0].group)
-    assertEquals("https://img.example/1.png", parsed[0].logo)
-    assertEquals("https://stream.example.com/somoy/index.m3u8", parsed[0].url)
-    assertEquals("CustomUA", parsed[0].userAgent)
-    assertEquals("https://ref.example", parsed[0].referer)
-    assertEquals("somoy", parsed[0].normKey)
-
-    assertEquals("T Sports Live", parsed[1].name)
-    assertEquals("Sports", parsed[1].group)
-    assertEquals("https://stream.example.com/tsports.m3u8", parsed[1].url)
   }
 
   @Test
@@ -140,3 +106,4 @@ class ExampleRobolectricTest {
     assertEquals(10, cfg.ads.durationSec)
   }
 }
+
