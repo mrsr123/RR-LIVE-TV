@@ -73,16 +73,16 @@ class MainActivity : ComponentActivity() {
             viewModel.dismissModeSwitcher()
             return
           }
-          if (state.activeNotice != null && !state.isMaintenanceActive) {
+          if (state.isMaintenanceActive && !state.showModeSelector) {
+            handleDoubleBackExit()
+            return
+          }
+          if (state.activeNotice != null) {
             viewModel.dismissNotice()
             return
           }
-          if (state.activeAd != null && !state.isMaintenanceActive) {
+          if (state.activeAd != null) {
             viewModel.dismissAd()
-            return
-          }
-          if (state.isMaintenanceActive && !state.showModeSelector) {
-            finish()
             return
           }
           val wv = activeWebView
@@ -113,16 +113,15 @@ class MainActivity : ComponentActivity() {
             isHtmlFullscreen ->
               ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             else ->
-              ActivityInfo.SCREEN_ORIENTATION_SENSOR
+              ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
           }
-        if (requestedOrientation != targetOrientation) {
-          requestedOrientation = targetOrientation
-        }
-
         val immersive =
           !uiState.showModeSelector &&
             (uiState.selectedMode == AppMode.TV || isHtmlFullscreen)
         applySystemBarsVisibility(immersive)
+        if (requestedOrientation != targetOrientation) {
+          requestedOrientation = targetOrientation
+        }
       }
 
       RrLiveTvTheme {
@@ -234,18 +233,20 @@ class MainActivity : ComponentActivity() {
         state.activeNotice != null ||
         state.activeAd != null
 
-    if (!hasComposeModal && state.selectedMode == AppMode.TV) {
-      if (event.keyCode == KeyEvent.KEYCODE_ESCAPE) {
-        if (event.action == KeyEvent.ACTION_UP) {
-          onBackPressedDispatcher.onBackPressed()
-        }
-        return true
-      }
-      if (
+    if (
+      !hasComposeModal &&
+        state.selectedMode == AppMode.TV &&
         !isHtmlTextInputActive &&
-          activeWebView != null &&
-          isTvRemoteKey(event.keyCode)
-      ) {
+        activeWebView != null
+    ) {
+      if (event.keyCode == KeyEvent.KEYCODE_BACK || event.keyCode == KeyEvent.KEYCODE_ESCAPE) {
+        if (event.action == KeyEvent.ACTION_DOWN) return true
+        if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) {
+          onBackPressedDispatcher.onBackPressed()
+          return true
+        }
+      }
+      if (isTvRemoteKey(event.keyCode)) {
         val type =
           when (event.action) {
             KeyEvent.ACTION_DOWN -> "down"

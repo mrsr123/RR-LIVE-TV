@@ -40,8 +40,8 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.data.AppMode
-import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import okhttp3.OkHttpClient
@@ -49,7 +49,6 @@ import okhttp3.Request
 import org.json.JSONObject
 
 private object NativeWebFetcher {
-  private val executor = Executors.newCachedThreadPool()
   private val client =
     OkHttpClient.Builder()
       .connectTimeout(8, TimeUnit.SECONDS)
@@ -58,34 +57,31 @@ private object NativeWebFetcher {
       .followSslRedirects(true)
       .build()
 
-  private val GITHUB_BLOB_REGEX =
-    Regex("""^https?://github\.com/([^/]+)/([^/]+)/(?:blob|raw)/(.+)$""", RegexOption.IGNORE_CASE)
-
-  fun normalizeUrl(raw: String): String {
-    val t = raw.trim()
-    val m = GITHUB_BLOB_REGEX.find(t) ?: return t
-    return "https://raw.githubusercontent.com/${m.groupValues[1]}/${m.groupValues[2]}/${m.groupValues[3]}"
-  }
-
-  fun fetchAsync(rawUrl: String, onComplete: (String) -> Unit) {
-    executor.execute {
-      val target = normalizeUrl(rawUrl)
-      val body =
-        try {
-          val req =
-            Request.Builder()
-              .url(target)
-              .header("User-Agent", "RR-LIVE-TV/1.0.5 (Android)")
-              .header("Cache-Control", "no-cache")
-              .get()
-              .build()
-          client.newCall(req).execute().use { resp ->
-            if (resp.isSuccessful) resp.body?.string().orEmpty() else ""
-          }
-        } catch (_: Exception) {
-          ""
-        }
-      onComplete(body)
+  fun fetchText(rawUrl: String): String? {
+    val trimmed = rawUrl.trim()
+    if (!trimmed.startsWith("http://", ignoreCase = true) &&
+      !trimmed.startsWith("https://", ignoreCase = true)
+    ) {
+      return null
+    }
+    val normalized =
+      Regex("""^https?://github\.com/([^/]+)/([^/]+)/(?:blob|raw)/(.+)$""", RegexOption.IGNORE_CASE)
+        .matchEntire(trimmed)
+        ?.let { m -> "https://raw.githubusercontent.com/${m.groupValues[1]}/${m.groupValues[2]}/${m.groupValues[3]}" }
+        ?: trimmed
+    val req =
+      Request.Builder()
+        .url(normalized)
+        .header("User-Agent", "RR-LIVE-TV/1.0.5")
+        .header("Cache-Control", "no-cache")
+        .get()
+        .build()
+    return try {
+      client.newCall(req).execute().use { resp ->
+        if (!resp.isSuccessful) null else resp.body?.string()
+      }
+    } catch (_: Exception) {
+      null
     }
   }
 }
@@ -96,8 +92,8 @@ private class RrAndroidBridge(
   private val onOpenExternalUrl: (String) -> Unit,
   private val onFullscreenChanged: (Boolean) -> Unit,
   private val onInputActiveChanged: (Boolean) -> Unit,
-  private val onFetchAsyncResult: (String, String) -> Unit,
   private val onExitRequested: () -> Unit,
+  private val onFetchTextResult: (String, String?) -> Unit,
 ) {
   @JavascriptInterface
   fun getRemoteConfigJson(): String = getRemoteJson()
@@ -123,15 +119,16 @@ private class RrAndroidBridge(
   }
 
   @JavascriptInterface
-  fun fetchTextAsync(reqId: String, url: String) {
-    NativeWebFetcher.fetchAsync(url) { body ->
-      onFetchAsyncResult(reqId, body)
-    }
+  fun exit() {
+    onExitRequested()
   }
 
   @JavascriptInterface
-  fun exit() {
-    onExitRequested()
+  fun fetchTextAsync(reqId: String, url: String) {
+    thread(isDaemon = true, name = "rr-web-fetch") {
+      val body = NativeWebFetcher.fetchText(url)
+      onFetchTextResult(reqId, body)
+    }
   }
 }
 
@@ -183,10 +180,10 @@ fun RrWebViewContainer(
 
   var pageLoaded by remember(mode) { mutableStateOf(false) }
   var renderGeneration by remember(mode) { mutableStateOf(0) }
+  var lastAppliedInsets by remember(mode) { mutableStateOf<List<Int>?>(null) }
   var pendingFileCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
   var customView by remember { mutableStateOf<View?>(null) }
   var customViewCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
-  var lastAppliedInsets by remember(mode) { mutableStateOf("") }
 
   val filePickerLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
@@ -200,7 +197,6 @@ fun RrWebViewContainer(
   val webView =
     remember(mode, renderGeneration) {
       pageLoaded = false
-      lastAppliedInsets = ""
       val assetUrl =
         when (mode) {
           AppMode.MOBILE -> "file:///android_asset/mobile.html"
@@ -214,7 +210,7 @@ fun RrWebViewContainer(
             ViewGroup.LayoutParams.MATCH_PARENT,
           )
         setBackgroundColor(AndroidColor.BLACK)
-        setLayerType(View.LAYER_TYPE_HARDWARE, null)
+        setLayerType(View.LAYER_TYPE_NONE, null)
         overScrollMode = View.OVER_SCROLL_NEVER
         isHorizontalScrollBarEnabled = false
         isVerticalScrollBarEnabled = false
@@ -241,7 +237,6 @@ fun RrWebViewContainer(
           textZoom = 100
         }
 
-        val wvRef = this
         val bridge =
           RrAndroidBridge(
             getRemoteJson = { latestJson },
@@ -249,17 +244,17 @@ fun RrWebViewContainer(
             onOpenExternalUrl = { url -> post { latestOpenExternal(url) } },
             onFullscreenChanged = { fs -> post { latestFullscreen(fs) } },
             onInputActiveChanged = { active -> post { latestInputActive(active) } },
-            onFetchAsyncResult = { reqId, body ->
-              val quotedId = JSONObject.quote(reqId)
-              val quotedBody = JSONObject.quote(body)
+            onExitRequested = { post { latestExit() } },
+            onFetchTextResult = { reqId, body ->
               post {
-                wvRef.evaluateJavascript(
-                  "window.__rrOnNativeFetch && window.__rrOnNativeFetch($quotedId, $quotedBody);",
+                val idJs = JSONObject.quote(reqId)
+                val bodyJs = if (body != null) JSONObject.quote(body) else "null"
+                evaluateJavascript(
+                  "window.__rrOnNativeFetch && window.__rrOnNativeFetch($idJs, $bodyJs);",
                   null,
                 )
               }
             },
-            onExitRequested = { post { latestExit() } },
           )
         addJavascriptInterface(bridge, "Android")
 
@@ -376,17 +371,21 @@ fun RrWebViewContainer(
 
   LaunchedEffect(insetTopPx, insetBottomPx, insetLeftPx, insetRightPx, isFullscreen, pageLoaded) {
     if (!pageLoaded) return@LaunchedEffect
+    val target =
+      if (mode == AppMode.MOBILE && !isFullscreen) {
+        listOf(insetTopPx, insetBottomPx, insetLeftPx, insetRightPx)
+      } else {
+        listOf(0, 0, 0, 0)
+      }
+    if (lastAppliedInsets == target) return@LaunchedEffect
     if (!isFullscreen) {
-      delay(70L)
+      delay(80L)
     }
-    val sig = "$insetTopPx,$insetBottomPx,$insetLeftPx,$insetRightPx"
-    if (sig != lastAppliedInsets) {
-      lastAppliedInsets = sig
-      webView.evaluateJavascript(
-        "(function(s){s.setProperty('--rr-sat','${insetTopPx}px');s.setProperty('--rr-sab','${insetBottomPx}px');s.setProperty('--rr-sal','${insetLeftPx}px');s.setProperty('--rr-sar','${insetRightPx}px');})(document.documentElement.style);",
-        null,
-      )
-    }
+    lastAppliedInsets = target
+    webView.evaluateJavascript(
+      "(function(s){s.setProperty('--rr-sat','${target[0]}px');s.setProperty('--rr-sab','${target[1]}px');s.setProperty('--rr-sal','${target[2]}px');s.setProperty('--rr-sar','${target[3]}px');})(document.documentElement.style);",
+      null,
+    )
   }
 
   Box(
