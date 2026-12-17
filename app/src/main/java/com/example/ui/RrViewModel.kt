@@ -121,8 +121,8 @@ class RrViewModel(application: Application) : AndroidViewModel(application) {
     noticeTimerJob?.cancel()
     noticeTimerJob = null
     val current = _uiState.value.activeNotice
-    if (current != null && current.id > 0L) {
-      prefs.setLastSeenNoticeId(current.id)
+    if (current != null) {
+      prefs.setLastSeenNoticeId(current.effectiveId)
     }
     _uiState.update { it.copy(activeNotice = null, noticeRemainingSec = 0) }
     evaluatePendingPopups(_uiState.value.remoteConfig)
@@ -132,8 +132,8 @@ class RrViewModel(application: Application) : AndroidViewModel(application) {
     adTimerJob?.cancel()
     adTimerJob = null
     val current = _uiState.value.activeAd
-    if (current != null && current.id > 0L) {
-      prefs.setLastSeenAdId(current.id)
+    if (current != null) {
+      prefs.setLastSeenAdId(current.effectiveId)
     }
     _uiState.update { it.copy(activeAd = null, adRemainingSec = 0) }
   }
@@ -141,23 +141,23 @@ class RrViewModel(application: Application) : AndroidViewModel(application) {
   private fun handleRemoteConfigUpdate(cfg: RemoteConfig) {
     _uiState.update { state ->
       val updatedNotice =
-        if (!cfg.notice.enabled || cfg.maintenance.enabled) {
+        if (!cfg.notice.enabled || !cfg.notice.hasContent || cfg.maintenance.enabled) {
           noticeTimerJob?.cancel()
           null
-        } else if (state.activeNotice != null && state.activeNotice.id == cfg.notice.id) {
+        } else if (state.activeNotice != null && state.activeNotice.effectiveId == cfg.notice.effectiveId) {
           cfg.notice
         } else {
-          state.activeNotice
+          null
         }
 
       val updatedAd =
-        if (!cfg.ads.enabled || cfg.maintenance.enabled) {
+        if (!cfg.ads.enabled || !cfg.ads.hasContent || cfg.maintenance.enabled) {
           adTimerJob?.cancel()
           null
-        } else if (state.activeAd != null && state.activeAd.id == cfg.ads.id) {
+        } else if (state.activeAd != null && state.activeAd.effectiveId == cfg.ads.effectiveId) {
           cfg.ads
         } else {
-          state.activeAd
+          null
         }
 
       state.copy(
@@ -174,28 +174,28 @@ class RrViewModel(application: Application) : AndroidViewModel(application) {
     if (state.showModeSelector || state.selectedMode == null || cfg.maintenance.enabled) return
 
     val notice = cfg.notice
+    val noticeId = notice.effectiveId
     val canShowNotice =
       notice.enabled &&
-        notice.id > 0L &&
-        notice.id != prefs.getLastSeenNoticeId() &&
-        (notice.title.isNotBlank() || notice.text.isNotBlank())
+        notice.hasContent &&
+        noticeId != prefs.getLastSeenNoticeId()
 
     if (canShowNotice) {
-      if (state.activeNotice?.id != notice.id) {
+      if (state.activeNotice?.effectiveId != noticeId) {
         showNoticeWithTimer(notice)
       }
       return
     }
 
     val ad = cfg.ads
+    val adId = ad.effectiveId
     val canShowAd =
       ad.enabled &&
-        ad.id > 0L &&
-        ad.id != prefs.getLastSeenAdId() &&
-        ad.imageUrl.isNotBlank() &&
+        ad.hasContent &&
+        adId != prefs.getLastSeenAdId() &&
         state.activeNotice == null
 
-    if (canShowAd && state.activeAd?.id != ad.id) {
+    if (canShowAd && state.activeAd?.effectiveId != adId) {
       showAdWithTimer(ad)
     }
   }

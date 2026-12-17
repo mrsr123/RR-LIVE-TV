@@ -82,5 +82,28 @@ class ExampleRobolectricTest {
     val emptyCfg = RemoteConfigParser.parse("{}")
     assertEquals(DEFAULT_M3U_URL, emptyCfg.m3uUrl)
   }
+
+  @Test
+  fun `remote config supports ads with note or linkUrl only and flexible ids`() {
+    val json =
+      """
+      {
+        "ads": {
+          "id": "987654",
+          "enabled": true,
+          "imageUrl": "",
+          "note": "Big Match Live Tonight",
+          "linkUrl": "https://t.me/rrlivetv",
+          "duration": "10"
+        }
+      }
+      """.trimIndent()
+    val cfg = RemoteConfigParser.parse(json)
+    assertTrue(cfg.ads.enabled)
+    assertEquals(987654L, cfg.ads.id)
+    assertEquals(987654L, cfg.ads.effectiveId)
+    assertTrue(cfg.ads.hasContent)
+    assertEquals(10, cfg.ads.durationSec)
+  }
 }
 

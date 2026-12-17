@@ -27,8 +27,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
-import androidx.compose.material.icons.rounded.Smartphone
-import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -48,7 +46,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -114,7 +112,7 @@ fun ModeSelectorScreen(
         horizontalArrangement = Arrangement.spacedBy(14.dp),
       ) {
         Image(
-          painter = painterResource(id = R.drawable.rr_live_tv_icon_1797516084469),
+          painter = painterResource(id = R.drawable.rr_logo),
           contentDescription = stringResource(R.string.brand_icon_desc),
           contentScale = ContentScale.Crop,
           modifier =
@@ -177,7 +175,7 @@ fun ModeSelectorScreen(
             title = stringResource(R.string.mode_mobile_title),
             subtitle = stringResource(R.string.mode_mobile_subtitle),
             badge = stringResource(R.string.mode_mobile_tag),
-            icon = Icons.Rounded.Smartphone,
+            icon = painterResource(id = R.drawable.ic_smartphone),
             accentColor = RrCrimson,
             onClick = { onSelectMode(AppMode.MOBILE) },
             modifier =
@@ -190,7 +188,7 @@ fun ModeSelectorScreen(
             title = stringResource(R.string.mode_tv_title),
             subtitle = stringResource(R.string.mode_tv_subtitle),
             badge = stringResource(R.string.mode_tv_tag),
-            icon = Icons.Rounded.Tv,
+            icon = painterResource(id = R.drawable.ic_tv),
             accentColor = RrGold,
             onClick = { onSelectMode(AppMode.TV) },
             modifier = Modifier.weight(1f).testTag("mode_tv_card"),
@@ -205,7 +203,7 @@ fun ModeSelectorScreen(
             title = stringResource(R.string.mode_mobile_title),
             subtitle = stringResource(R.string.mode_mobile_subtitle),
             badge = stringResource(R.string.mode_mobile_tag),
-            icon = Icons.Rounded.Smartphone,
+            icon = painterResource(id = R.drawable.ic_smartphone),
             accentColor = RrCrimson,
             onClick = { onSelectMode(AppMode.MOBILE) },
             modifier =
@@ -218,7 +216,7 @@ fun ModeSelectorScreen(
             title = stringResource(R.string.mode_tv_title),
             subtitle = stringResource(R.string.mode_tv_subtitle),
             badge = stringResource(R.string.mode_tv_tag),
-            icon = Icons.Rounded.Tv,
+            icon = painterResource(id = R.drawable.ic_tv),
             accentColor = RrGold,
             onClick = { onSelectMode(AppMode.TV) },
             modifier = Modifier.fillMaxWidth().testTag("mode_tv_card"),
@@ -243,7 +241,7 @@ private fun ModeOptionCard(
   title: String,
   subtitle: String,
   badge: String,
-  icon: ImageVector,
+  icon: Painter,
   accentColor: Color,
   onClick: () -> Unit,
   modifier: Modifier = Modifier,
@@ -310,7 +308,7 @@ private fun ModeOptionCard(
           contentAlignment = Alignment.Center,
         ) {
           Icon(
-            imageVector = icon,
+            painter = icon,
             contentDescription = title,
             tint = accentColor,
             modifier = Modifier.size(30.dp),

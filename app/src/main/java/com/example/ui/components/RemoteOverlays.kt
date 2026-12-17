@@ -2,12 +2,14 @@ package com.example.ui.components
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -25,12 +27,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Build
-import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.OpenInNew
-import androidx.compose.material.icons.rounded.Smartphone
-import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -54,15 +51,18 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.SubcomposeAsyncImage
 import com.example.R
@@ -77,6 +77,12 @@ import com.example.ui.theme.RrGold
 import com.example.ui.theme.RrObsidian
 import com.example.ui.theme.RrObsidianCard
 import com.example.ui.theme.RrTextMuted
+
+private fun isActivateKey(event: KeyEvent): Boolean =
+  event.type == KeyEventType.KeyUp &&
+    (event.key == Key.DirectionCenter ||
+      event.key == Key.Enter ||
+      event.key == Key.NumPadEnter)
 
 @Composable
 fun MaintenanceOverlay(
@@ -127,7 +133,7 @@ fun MaintenanceOverlay(
           contentAlignment = Alignment.Center,
         ) {
           Icon(
-            imageVector = Icons.Rounded.Build,
+            painter = painterResource(id = R.drawable.ic_build),
             contentDescription = stringResource(R.string.maintenance_badge),
             tint = RrGold,
             modifier = Modifier.size(34.dp),
@@ -192,7 +198,7 @@ fun NoticeOverlay(
   BackHandler(enabled = true) { onDismiss() }
 
   val primaryFocus = remember { FocusRequester() }
-  LaunchedEffect(notice.id) {
+  LaunchedEffect(notice.effectiveId) {
     primaryFocus.requestFocus()
   }
 
@@ -238,7 +244,7 @@ fun NoticeOverlay(
               contentAlignment = Alignment.Center,
             ) {
               Icon(
-                imageVector = Icons.Rounded.Campaign,
+                painter = painterResource(id = R.drawable.ic_campaign),
                 contentDescription = stringResource(R.string.notice_badge),
                 tint = RrGold,
                 modifier = Modifier.size(20.dp),
@@ -293,10 +299,10 @@ fun NoticeOverlay(
               onClick = { onOpenLink(notice.linkUrl) },
               colors =
                 ButtonDefaults.buttonColors(
-                  containerColor = RrCrimsonDeep,
+                  containerColor = if (linkFocused) RrCrimson else RrCrimsonDeep,
                   contentColor = Color.White,
                 ),
-              border = if (linkFocused) BorderStroke(2.dp, RrGold) else null,
+              border = if (linkFocused) BorderStroke(2.5.dp, RrGold) else null,
               shape = RoundedCornerShape(14.dp),
               modifier =
                 Modifier
@@ -304,6 +310,14 @@ fun NoticeOverlay(
                   .heightIn(min = 48.dp)
                   .focusRequester(primaryFocus)
                   .onFocusChanged { linkFocused = it.isFocused }
+                  .onKeyEvent { ev ->
+                    if (isActivateKey(ev)) {
+                      onOpenLink(notice.linkUrl)
+                      true
+                    } else {
+                      false
+                    }
+                  }
                   .testTag("notice_link_button"),
             ) {
               Text(
@@ -312,7 +326,7 @@ fun NoticeOverlay(
               )
               Spacer(modifier = Modifier.size(6.dp))
               Icon(
-                imageVector = Icons.Rounded.OpenInNew,
+                painter = painterResource(id = R.drawable.ic_open_in_new),
                 contentDescription = null,
                 modifier = Modifier.size(16.dp),
               )
@@ -324,7 +338,7 @@ fun NoticeOverlay(
             onClick = onDismiss,
             border =
               BorderStroke(
-                width = if (closeFocused) 2.dp else 1.dp,
+                width = if (closeFocused) 2.5.dp else 1.dp,
                 color = if (closeFocused) RrGold else RrGlassBorder,
               ),
             shape = RoundedCornerShape(14.dp),
@@ -334,6 +348,14 @@ fun NoticeOverlay(
                 .heightIn(min = 48.dp)
                 .let { if (!hasLink) it.focusRequester(primaryFocus) else it }
                 .onFocusChanged { closeFocused = it.isFocused }
+                .onKeyEvent { ev ->
+                  if (isActivateKey(ev)) {
+                    onDismiss()
+                    true
+                  } else {
+                    false
+                  }
+                }
                 .testTag("notice_close_button"),
           ) {
             Text(
@@ -358,34 +380,44 @@ fun PopupAdOverlay(
 ) {
   BackHandler(enabled = true) { onDismiss() }
 
-  val closeFocus = remember { FocusRequester() }
-  LaunchedEffect(ad.id) {
-    closeFocus.requestFocus()
+  val initialFocus = remember { FocusRequester() }
+  val hasLink = ad.linkUrl.isNotBlank()
+  LaunchedEffect(ad.effectiveId) {
+    initialFocus.requestFocus()
   }
 
-  Box(
+  BoxWithConstraints(
     modifier =
       modifier
         .fillMaxSize()
-        .background(Color.Black.copy(alpha = 0.82f))
+        .background(Color.Black.copy(alpha = 0.84f))
         .safeDrawingPadding()
-        .padding(20.dp)
+        .padding(16.dp)
         .testTag("popup_ad_overlay"),
     contentAlignment = Alignment.Center,
   ) {
+    val compactHeight = maxHeight < 560.dp
+    val squareMaxSide =
+      if (compactHeight) {
+        (maxHeight * 0.48f).coerceIn(160.dp, 260.dp)
+      } else {
+        328.dp
+      }
+
     Surface(
       shape = RoundedCornerShape(24.dp),
       color = RrObsidianCard.copy(alpha = 0.98f),
-      border = BorderStroke(1.5.dp, RrCrimson.copy(alpha = 0.7f)),
+      border = BorderStroke(1.5.dp, RrCrimson.copy(alpha = 0.72f)),
       shadowElevation = 24.dp,
-      modifier = Modifier.widthIn(max = 400.dp).fillMaxWidth(),
+      modifier = Modifier.widthIn(max = 390.dp).fillMaxWidth(),
     ) {
       Column(
         modifier =
           Modifier
             .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .padding(14.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
       ) {
         Row(
           modifier = Modifier.fillMaxWidth(),
@@ -411,13 +443,13 @@ fun PopupAdOverlay(
           ) {
             if (remainingSec > 0) {
               Surface(
-                color = Color.White.copy(alpha = 0.1f),
+                color = Color.White.copy(alpha = 0.12f),
                 shape = CircleShape,
               ) {
                 Text(
-                  text = "${remainingSec}s",
+                  text = stringResource(R.string.btn_skip_in, remainingSec),
                   style = MaterialTheme.typography.labelSmall,
-                  color = Color.White,
+                  color = RrAmber,
                   modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                 )
               }
@@ -429,23 +461,16 @@ fun PopupAdOverlay(
                 Modifier
                   .size(48.dp)
                   .clip(CircleShape)
-                  .background(
-                    if (xFocused) RrGold else Color.White.copy(alpha = 0.12f),
-                  )
+                  .background(if (xFocused) RrGold else Color.White.copy(alpha = 0.12f))
                   .border(
-                    width = if (xFocused) 2.dp else 1.dp,
+                    width = if (xFocused) 2.5.dp else 1.dp,
                     color = if (xFocused) Color.White else RrGlassBorder,
                     shape = CircleShape,
                   )
                   .onFocusChanged { xFocused = it.isFocused }
                   .focusable()
-                  .onKeyEvent { event ->
-                    if (
-                      event.type == KeyEventType.KeyUp &&
-                        (event.key == Key.DirectionCenter ||
-                          event.key == Key.Enter ||
-                          event.key == Key.NumPadEnter)
-                    ) {
+                  .onKeyEvent { ev ->
+                    if (isActivateKey(ev)) {
                       onDismiss()
                       true
                     } else {
@@ -467,39 +492,72 @@ fun PopupAdOverlay(
         }
 
         // Strict 1:1 square aspect-ratio popup banner matching Admin Panel preview
+        var mediaFocused by remember { mutableStateOf(false) }
         Box(
           modifier =
             Modifier
+              .widthIn(max = squareMaxSide)
               .fillMaxWidth()
               .aspectRatio(1f)
               .clip(RoundedCornerShape(18.dp))
-              .background(Color.Black.copy(alpha = 0.55f))
-              .border(1.dp, RrGlassBorder.copy(alpha = 0.35f), RoundedCornerShape(18.dp))
+              .background(
+                Brush.linearGradient(
+                  colors = listOf(Color(0xFF280811), Color(0xFF10060B), Color(0xFF1E0B1A)),
+                ),
+              )
+              .border(
+                width = if (mediaFocused) 2.5.dp else 1.dp,
+                color = if (mediaFocused) RrGold else RrGlassBorder.copy(alpha = 0.4f),
+                shape = RoundedCornerShape(18.dp),
+              )
               .let { base ->
-                if (ad.linkUrl.isNotBlank()) base.clickable { onOpenLink(ad.linkUrl) }
-                else base
+                if (hasLink) {
+                  base
+                    .onFocusChanged { mediaFocused = it.isFocused }
+                    .focusable()
+                    .onKeyEvent { ev ->
+                      if (isActivateKey(ev)) {
+                        onOpenLink(ad.linkUrl)
+                        true
+                      } else {
+                        false
+                      }
+                    }
+                    .clickable { onOpenLink(ad.linkUrl) }
+                } else {
+                  base
+                }
               },
           contentAlignment = Alignment.Center,
         ) {
-          SubcomposeAsyncImage(
-            model = ad.imageUrl,
-            contentDescription = stringResource(R.string.ad_image_desc),
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize(),
-            loading = {
-              Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = RrCrimson, strokeWidth = 2.5.dp)
-              }
-            },
-          )
+          if (ad.imageUrl.isNotBlank()) {
+            SubcomposeAsyncImage(
+              model = ad.imageUrl,
+              contentDescription = stringResource(R.string.ad_image_desc),
+              contentScale = ContentScale.Crop,
+              modifier = Modifier.fillMaxSize(),
+              loading = {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                  CircularProgressIndicator(color = RrCrimson, strokeWidth = 2.5.dp)
+                }
+              },
+              error = {
+                AdTextFallbackSquare(ad = ad)
+              },
+            )
+          } else {
+            AdTextFallbackSquare(ad = ad)
+          }
         }
 
-        if (ad.note.isNotBlank()) {
+        if (ad.note.isNotBlank() && ad.imageUrl.isNotBlank()) {
           Text(
             text = ad.note,
             style = MaterialTheme.typography.bodyMedium,
-            color = Color.White.copy(alpha = 0.92f),
+            color = Color.White.copy(alpha = 0.94f),
             textAlign = TextAlign.Center,
+            maxLines = 3,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.fillMaxWidth(),
           )
         }
@@ -508,23 +566,31 @@ fun PopupAdOverlay(
           modifier = Modifier.fillMaxWidth(),
           horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-          val hasLink = ad.linkUrl.isNotBlank()
           if (hasLink) {
             var visitFocused by remember { mutableStateOf(false) }
             Button(
               onClick = { onOpenLink(ad.linkUrl) },
               colors =
                 ButtonDefaults.buttonColors(
-                  containerColor = RrCrimsonDeep,
+                  containerColor = if (visitFocused) RrCrimson else RrCrimsonDeep,
                   contentColor = Color.White,
                 ),
-              border = if (visitFocused) BorderStroke(2.dp, RrGold) else null,
+              border = if (visitFocused) BorderStroke(2.5.dp, RrGold) else null,
               shape = RoundedCornerShape(14.dp),
               modifier =
                 Modifier
                   .weight(1f)
                   .heightIn(min = 48.dp)
+                  .focusRequester(initialFocus)
                   .onFocusChanged { visitFocused = it.isFocused }
+                  .onKeyEvent { ev ->
+                    if (isActivateKey(ev)) {
+                      onOpenLink(ad.linkUrl)
+                      true
+                    } else {
+                      false
+                    }
+                  }
                   .testTag("ad_link_button"),
             ) {
               Text(
@@ -533,7 +599,7 @@ fun PopupAdOverlay(
               )
               Spacer(modifier = Modifier.size(6.dp))
               Icon(
-                imageVector = Icons.Rounded.OpenInNew,
+                painter = painterResource(id = R.drawable.ic_open_in_new),
                 contentDescription = null,
                 modifier = Modifier.size(16.dp),
               )
@@ -545,7 +611,7 @@ fun PopupAdOverlay(
             onClick = onDismiss,
             border =
               BorderStroke(
-                width = if (closeFocused) 2.dp else 1.dp,
+                width = if (closeFocused) 2.5.dp else 1.dp,
                 color = if (closeFocused) RrGold else RrGlassBorder,
               ),
             shape = RoundedCornerShape(14.dp),
@@ -553,8 +619,16 @@ fun PopupAdOverlay(
               Modifier
                 .weight(if (hasLink) 0.85f else 1f)
                 .heightIn(min = 48.dp)
-                .focusRequester(closeFocus)
+                .let { if (!hasLink) it.focusRequester(initialFocus) else it }
                 .onFocusChanged { closeFocused = it.isFocused }
+                .onKeyEvent { ev ->
+                  if (isActivateKey(ev)) {
+                    onDismiss()
+                    true
+                  } else {
+                    false
+                  }
+                }
                 .testTag("ad_close_button"),
           ) {
             Text(
@@ -565,6 +639,44 @@ fun PopupAdOverlay(
           }
         }
       }
+    }
+  }
+}
+
+@Composable
+private fun AdTextFallbackSquare(ad: AdsConfig) {
+  Column(
+    modifier = Modifier.fillMaxSize().padding(18.dp),
+    horizontalAlignment = Alignment.CenterHorizontally,
+    verticalArrangement = Arrangement.Center,
+  ) {
+    Image(
+      painter = painterResource(id = R.drawable.rr_logo),
+      contentDescription = stringResource(R.string.brand_icon_desc),
+      contentScale = ContentScale.Crop,
+      modifier = Modifier.size(72.dp).clip(RoundedCornerShape(16.dp)),
+    )
+    if (ad.note.isNotBlank()) {
+      Spacer(modifier = Modifier.height(14.dp))
+      Text(
+        text = ad.note,
+        style = MaterialTheme.typography.titleMedium,
+        color = Color.White,
+        textAlign = TextAlign.Center,
+        maxLines = 4,
+        overflow = TextOverflow.Ellipsis,
+      )
+    }
+    if (ad.linkUrl.isNotBlank()) {
+      Spacer(modifier = Modifier.height(10.dp))
+      Text(
+        text = ad.linkUrl,
+        style = MaterialTheme.typography.labelSmall,
+        color = RrAmber,
+        textAlign = TextAlign.Center,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
     }
   }
 }
@@ -626,7 +738,7 @@ fun ModeSwitchDialog(
           isActive = currentMode == AppMode.MOBILE,
           icon = {
             Icon(
-              imageVector = Icons.Rounded.Smartphone,
+              painter = painterResource(id = R.drawable.ic_smartphone),
               contentDescription = null,
               tint = RrCrimson,
               modifier = Modifier.size(24.dp),
@@ -645,7 +757,7 @@ fun ModeSwitchDialog(
           isActive = currentMode == AppMode.TV,
           icon = {
             Icon(
-              imageVector = Icons.Rounded.Tv,
+              painter = painterResource(id = R.drawable.ic_tv),
               contentDescription = null,
               tint = RrGold,
               modifier = Modifier.size(24.dp),
@@ -660,7 +772,7 @@ fun ModeSwitchDialog(
           onClick = onDismiss,
           border =
             BorderStroke(
-              width = if (cancelFocused) 2.dp else 1.dp,
+              width = if (cancelFocused) 2.5.dp else 1.dp,
               color = if (cancelFocused) RrGold else RrGlassBorder,
             ),
           shape = RoundedCornerShape(14.dp),
@@ -669,6 +781,14 @@ fun ModeSwitchDialog(
               .fillMaxWidth()
               .heightIn(min = 48.dp)
               .onFocusChanged { cancelFocused = it.isFocused }
+              .onKeyEvent { ev ->
+                if (isActivateKey(ev)) {
+                  onDismiss()
+                  true
+                } else {
+                  false
+                }
+              }
               .testTag("switch_mode_cancel_button"),
         ) {
           Text(
@@ -696,13 +816,13 @@ private fun ModeSwitchRowButton(
     shape = RoundedCornerShape(16.dp),
     color =
       when {
-        focused -> RrCrimson.copy(alpha = 0.25f)
+        focused -> RrCrimson.copy(alpha = 0.28f)
         isActive -> Color.White.copy(alpha = 0.1f)
         else -> Color.White.copy(alpha = 0.05f)
       },
     border =
       BorderStroke(
-        width = if (focused) 2.dp else 1.dp,
+        width = if (focused) 2.5.dp else 1.dp,
         color = if (focused) RrGold else if (isActive) RrCrimson else RrGlassBorder.copy(alpha = 0.3f),
       ),
     modifier =
@@ -713,12 +833,7 @@ private fun ModeSwitchRowButton(
         .onFocusChanged { focused = it.isFocused }
         .focusable()
         .onKeyEvent { event ->
-          if (
-            event.type == KeyEventType.KeyUp &&
-              (event.key == Key.DirectionCenter ||
-                event.key == Key.Enter ||
-                event.key == Key.NumPadEnter)
-          ) {
+          if (isActivateKey(event)) {
             onClick()
             true
           } else {

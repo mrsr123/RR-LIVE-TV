@@ -3,9 +3,11 @@ package com.example.ui.components
 import android.annotation.SuppressLint
 import android.graphics.Color as AndroidColor
 import android.net.Uri
+import android.os.Build
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -16,12 +18,17 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -29,9 +36,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.data.AppMode
+import kotlin.math.roundToInt
 import org.json.JSONObject
 
 private class RrAndroidBridge(
@@ -83,10 +92,32 @@ fun RrWebViewContainer(
   onFullscreenChanged: (Boolean) -> Unit,
   onInputActiveChanged: (Boolean) -> Unit,
   onExitRequested: () -> Unit,
-  onWebViewReady: (WebView?) -> Unit,
+  onWebViewReady: (WebView) -> Unit,
+  onWebViewDisposed: (WebView) -> Unit,
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
+  val layoutDirection = LocalLayoutDirection.current
+  val safePadding = WindowInsets.safeDrawing.asPaddingValues()
+
+  val insetTopPx =
+    if (mode == AppMode.MOBILE && !isFullscreen) safePadding.calculateTopPadding().value.roundToInt()
+    else 0
+  val insetBottomPx =
+    if (mode == AppMode.MOBILE && !isFullscreen) safePadding.calculateBottomPadding().value.roundToInt()
+    else 0
+  val insetLeftPx =
+    if (mode == AppMode.MOBILE && !isFullscreen) {
+      safePadding.calculateStartPadding(layoutDirection).value.roundToInt()
+    } else {
+      0
+    }
+  val insetRightPx =
+    if (mode == AppMode.MOBILE && !isFullscreen) {
+      safePadding.calculateEndPadding(layoutDirection).value.roundToInt()
+    } else {
+      0
+    }
 
   val latestJson by rememberUpdatedState(rawConfigJson)
   val latestSwitchMode by rememberUpdatedState(onSwitchMode)
@@ -96,6 +127,7 @@ fun RrWebViewContainer(
   val latestExit by rememberUpdatedState(onExitRequested)
 
   var pageLoaded by remember(mode) { mutableStateOf(false) }
+  var renderGeneration by remember(mode) { mutableStateOf(0) }
   var pendingFileCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
   var customView by remember { mutableStateOf<View?>(null) }
   var customViewCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
@@ -110,7 +142,8 @@ fun RrWebViewContainer(
     }
 
   val webView =
-    remember(mode) {
+    remember(mode, renderGeneration) {
+      pageLoaded = false
       val assetUrl =
         when (mode) {
           AppMode.MOBILE -> "file:///android_asset/mobile.html"
@@ -134,7 +167,6 @@ fun RrWebViewContainer(
         settings.apply {
           javaScriptEnabled = true
           domStorageEnabled = true
-          databaseEnabled = true
           mediaPlaybackRequiresUserGesture = false
           mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
           allowFileAccess = true
@@ -177,8 +209,24 @@ fun RrWebViewContainer(
 
             override fun onPageFinished(view: WebView?, url: String?) {
               super.onPageFinished(view, url)
-              pageLoaded = true
-              view?.requestFocus()
+              if (url != null && url != "about:blank") {
+                pageLoaded = true
+                view?.onResume()
+                view?.resumeTimers()
+                view?.requestFocus()
+              }
+            }
+
+            override fun onRenderProcessGone(
+              view: WebView?,
+              detail: RenderProcessGoneDetail?,
+            ): Boolean {
+              if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                pageLoaded = false
+                renderGeneration += 1
+                return true
+              }
+              return super.onRenderProcessGone(view, detail)
             }
           }
 
@@ -219,6 +267,8 @@ fun RrWebViewContainer(
             }
           }
 
+        onResume()
+        resumeTimers()
         loadUrl(assetUrl)
       }
     }
@@ -228,7 +278,7 @@ fun RrWebViewContainer(
     onDispose {
       onInputActiveChanged(false)
       onFullscreenChanged(false)
-      onWebViewReady(null)
+      onWebViewDisposed(webView)
       pendingFileCallback?.onReceiveValue(null)
       pendingFileCallback = null
       webView.stopLoading()
@@ -256,18 +306,28 @@ fun RrWebViewContainer(
     }
   }
 
-  val containerModifier =
-    if (mode == AppMode.MOBILE && !isFullscreen) {
-      modifier.fillMaxSize().background(Color.Black).safeDrawingPadding()
-    } else {
-      modifier.fillMaxSize().background(Color.Black)
+  LaunchedEffect(insetTopPx, insetBottomPx, insetLeftPx, insetRightPx, pageLoaded) {
+    if (pageLoaded) {
+      webView.evaluateJavascript(
+        "(function(s){s.setProperty('--rr-sat','${insetTopPx}px');s.setProperty('--rr-sab','${insetBottomPx}px');s.setProperty('--rr-sal','${insetLeftPx}px');s.setProperty('--rr-sar','${insetRightPx}px');})(document.documentElement.style);",
+        null,
+      )
     }
+  }
 
-  Box(modifier = containerModifier.testTag("player_webview_container")) {
-    AndroidView(
-      factory = { webView },
-      modifier = Modifier.fillMaxSize(),
-    )
+  Box(
+    modifier =
+      modifier
+        .fillMaxSize()
+        .background(Color.Black)
+        .testTag("player_webview_container"),
+  ) {
+    key(mode, renderGeneration) {
+      AndroidView(
+        factory = { webView },
+        modifier = Modifier.fillMaxSize(),
+      )
+    }
 
     customView?.let { fsView ->
       AndroidView(

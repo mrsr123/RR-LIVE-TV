@@ -30,7 +30,15 @@ data class NoticeConfig(
   val linkUrl: String = "",
   val buttonText: String = "",
   val durationSec: Int = 0,
-)
+) {
+  val hasContent: Boolean
+    get() = title.isNotBlank() || text.isNotBlank() || linkUrl.isNotBlank()
+
+  val effectiveId: Long
+    get() =
+      if (id != 0L) id
+      else stableNonZeroHash("$title|$text|$linkUrl")
+}
 
 data class AdsConfig(
   val id: Long = 0L,
@@ -39,7 +47,20 @@ data class AdsConfig(
   val note: String = "",
   val linkUrl: String = "",
   val durationSec: Int = 0,
-)
+) {
+  val hasContent: Boolean
+    get() = imageUrl.isNotBlank() || note.isNotBlank() || linkUrl.isNotBlank()
+
+  val effectiveId: Long
+    get() =
+      if (id != 0L) id
+      else stableNonZeroHash("$imageUrl|$note|$linkUrl")
+}
+
+private fun stableNonZeroHash(raw: String): Long {
+  val h = kotlin.math.abs(raw.hashCode().toLong())
+  return if (h == 0L) 1L else h
+}
 
 data class RemoteConfig(
   val playlistMode: String = "url",
@@ -54,6 +75,26 @@ data class RemoteConfig(
 )
 
 object RemoteConfigParser {
+
+  private fun optFlexibleLong(obj: JSONObject?, key: String): Long {
+    if (obj == null || !obj.has(key) || obj.isNull(key)) return 0L
+    val raw = obj.opt(key)
+    return when (raw) {
+      is Number -> raw.toLong()
+      is String -> raw.trim().toLongOrNull() ?: raw.trim().toDoubleOrNull()?.toLong() ?: 0L
+      else -> 0L
+    }
+  }
+
+  private fun optFlexibleInt(obj: JSONObject?, key: String): Int {
+    if (obj == null || !obj.has(key) || obj.isNull(key)) return 0
+    val raw = obj.opt(key)
+    return when (raw) {
+      is Number -> raw.toInt()
+      is String -> raw.trim().toIntOrNull() ?: raw.trim().toDoubleOrNull()?.toInt() ?: 0
+      else -> 0
+    }
+  }
 
   fun parse(rawJson: String?): RemoteConfig {
     if (rawJson.isNullOrBlank()) return RemoteConfig()
@@ -79,7 +120,7 @@ object RemoteConfigParser {
       directPlaylistText = root.optString("directPlaylistText", ""),
       m3uFileName = root.optString("m3uFileName", ""),
       playlistVersion = root.optString("playlistVersion", ""),
-      playlistUpdatedAt = root.optLong("playlistUpdatedAt", 0L),
+      playlistUpdatedAt = optFlexibleLong(root, "playlistUpdatedAt"),
       maintenance =
         MaintenanceConfig(
           enabled = maintObj?.optBoolean("enabled", false) ?: false,
@@ -87,22 +128,22 @@ object RemoteConfigParser {
         ),
       notice =
         NoticeConfig(
-          id = noticeObj?.optLong("id", 0L) ?: 0L,
+          id = optFlexibleLong(noticeObj, "id"),
           enabled = noticeObj?.optBoolean("enabled", false) ?: false,
           title = noticeObj?.optString("title", "") ?: "",
           text = noticeObj?.optString("text", "") ?: "",
           linkUrl = noticeObj?.optString("linkUrl", "") ?: "",
           buttonText = noticeObj?.optString("buttonText", "") ?: "",
-          durationSec = (noticeObj?.optInt("duration", 0) ?: 0).coerceAtLeast(0),
+          durationSec = optFlexibleInt(noticeObj, "duration").coerceAtLeast(0),
         ),
       ads =
         AdsConfig(
-          id = adsObj?.optLong("id", 0L) ?: 0L,
+          id = optFlexibleLong(adsObj, "id"),
           enabled = adsObj?.optBoolean("enabled", false) ?: false,
           imageUrl = adsObj?.optString("imageUrl", "") ?: "",
           note = adsObj?.optString("note", "") ?: "",
           linkUrl = adsObj?.optString("linkUrl", "") ?: "",
-          durationSec = (adsObj?.optInt("duration", 0) ?: 0).coerceAtLeast(0),
+          durationSec = optFlexibleInt(adsObj, "duration").coerceAtLeast(0),
         ),
     )
   }

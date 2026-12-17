@@ -10,8 +10,8 @@
         </shape>
     </item>
     <item
-        android:width="112dp"
-        android:height="112dp"
-        android:drawable="@drawable/rr_live_tv_icon_1797516084469"
+        android:width="116dp"
+        android:height="116dp"
+        android:drawable="@drawable/rr_logo"
         android:gravity="center" />
 </layer-list>

@@ -1,7 +1,10 @@
 package com.example
 
 import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.graphics.Color as AndroidColor
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.KeyEvent
@@ -10,6 +13,7 @@ import android.webkit.WebView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
@@ -47,7 +51,16 @@ class MainActivity : ComponentActivity() {
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
-    enableEdgeToEdge()
+    enableEdgeToEdge(
+      statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
+      navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
+    )
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+      val lp = window.attributes
+      lp.layoutInDisplayCutoutMode =
+        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+      window.attributes = lp
+    }
     window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
     onBackPressedDispatcher.addCallback(
@@ -73,6 +86,21 @@ class MainActivity : ComponentActivity() {
       val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
       LaunchedEffect(uiState.selectedMode, uiState.showModeSelector, isHtmlFullscreen) {
+        val targetOrientation =
+          when {
+            uiState.showModeSelector || uiState.selectedMode == null ->
+              ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            uiState.selectedMode == AppMode.TV ->
+              ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            isHtmlFullscreen ->
+              ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            else ->
+              ActivityInfo.SCREEN_ORIENTATION_SENSOR
+          }
+        if (requestedOrientation != targetOrientation) {
+          requestedOrientation = targetOrientation
+        }
+
         val immersive =
           !uiState.showModeSelector &&
             (uiState.selectedMode == AppMode.TV || isHtmlFullscreen)
@@ -102,6 +130,11 @@ class MainActivity : ComponentActivity() {
               onInputActiveChanged = { active -> isHtmlTextInputActive = active },
               onExitRequested = { finish() },
               onWebViewReady = { wv -> activeWebView = wv },
+              onWebViewDisposed = { disposed ->
+                if (activeWebView === disposed) {
+                  activeWebView = null
+                }
+              },
             )
           }
 
@@ -158,6 +191,7 @@ class MainActivity : ComponentActivity() {
   override fun onResume() {
     super.onResume()
     activeWebView?.onResume()
+    activeWebView?.resumeTimers()
     val state = viewModel.uiState.value
     val immersive = !state.showModeSelector && (state.selectedMode == AppMode.TV || isHtmlFullscreen)
     applySystemBarsVisibility(immersive)
