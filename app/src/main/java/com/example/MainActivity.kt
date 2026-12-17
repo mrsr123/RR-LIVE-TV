@@ -105,15 +105,10 @@ class MainActivity : ComponentActivity() {
 
       LaunchedEffect(uiState.selectedMode, uiState.showModeSelector, isHtmlFullscreen) {
         val targetOrientation =
-          when {
-            uiState.showModeSelector || uiState.selectedMode == null ->
-              ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-            uiState.selectedMode == AppMode.TV ->
-              ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-            isHtmlFullscreen ->
-              ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-            else ->
-              ActivityInfo.SCREEN_ORIENTATION_SENSOR
+          if (uiState.selectedMode == AppMode.TV && !uiState.showModeSelector) {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+          } else {
+            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
           }
         if (requestedOrientation != targetOrientation) {
           requestedOrientation = targetOrientation
