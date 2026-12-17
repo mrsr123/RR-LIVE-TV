@@ -1,0 +1,6 @@
+{
+  "name": "RR LIVE TV",
+  "description": "Ultra-fast live TV streaming app with Mobile and TV modes powered by Firebase Realtime Database",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

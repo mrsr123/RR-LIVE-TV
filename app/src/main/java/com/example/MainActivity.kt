@@ -1,0 +1,267 @@
+package com.example
+
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import android.os.SystemClock
+import android.view.KeyEvent
+import android.view.WindowManager
+import android.webkit.WebView
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.AppMode
+import com.example.ui.RrViewModel
+import com.example.ui.components.MaintenanceOverlay
+import com.example.ui.components.ModeSelectorScreen
+import com.example.ui.components.ModeSwitchDialog
+import com.example.ui.components.NoticeOverlay
+import com.example.ui.components.PopupAdOverlay
+import com.example.ui.components.RrWebViewContainer
+import com.example.ui.theme.RrLiveTvTheme
+import com.example.ui.theme.RrObsidian
+
+class MainActivity : ComponentActivity() {
+
+  private val viewModel: RrViewModel by viewModels()
+
+  private var activeWebView: WebView? = null
+  private var isHtmlFullscreen by mutableStateOf(false)
+  private var isHtmlTextInputActive = false
+  private var lastBackPressedMs = 0L
+
+  override fun onCreate(savedInstanceState: Bundle?) {
+    super.onCreate(savedInstanceState)
+    enableEdgeToEdge()
+    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+
+    onBackPressedDispatcher.addCallback(
+      this,
+      object : OnBackPressedCallback(true) {
+        override fun handleOnBackPressed() {
+          val wv = activeWebView
+          if (wv != null && viewModel.uiState.value.selectedMode != null) {
+            wv.evaluateJavascript("window.__rrHandleBack ? window.__rrHandleBack() : false") { result ->
+              if (result == "true") {
+                return@evaluateJavascript
+              }
+              handleDoubleBackExit()
+            }
+          } else {
+            handleDoubleBackExit()
+          }
+        }
+      },
+    )
+
+    setContent {
+      val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+
+      LaunchedEffect(uiState.selectedMode, uiState.showModeSelector, isHtmlFullscreen) {
+        val immersive =
+          !uiState.showModeSelector &&
+            (uiState.selectedMode == AppMode.TV || isHtmlFullscreen)
+        applySystemBarsVisibility(immersive)
+      }
+
+      RrLiveTvTheme {
+        Box(modifier = Modifier.fillMaxSize().background(RrObsidian)) {
+          val currentMode = uiState.selectedMode
+          if (uiState.showModeSelector || currentMode == null) {
+            ModeSelectorScreen(
+              onSelectMode = { mode ->
+                isHtmlFullscreen = false
+                isHtmlTextInputActive = false
+                viewModel.selectMode(mode)
+              },
+            )
+          } else {
+            RrWebViewContainer(
+              mode = currentMode,
+              rawConfigJson = uiState.rawConfigJson,
+              isPausedByOverlay = uiState.shouldPausePlayback,
+              isFullscreen = isHtmlFullscreen,
+              onSwitchMode = { viewModel.openModeSwitcher() },
+              onOpenExternalUrl = { url -> openExternalUrl(url) },
+              onFullscreenChanged = { fs -> isHtmlFullscreen = fs },
+              onInputActiveChanged = { active -> isHtmlTextInputActive = active },
+              onExitRequested = { finish() },
+              onWebViewReady = { wv -> activeWebView = wv },
+            )
+          }
+
+          if (uiState.showModeSwitcherDialog) {
+            ModeSwitchDialog(
+              currentMode = uiState.selectedMode,
+              onSelectMode = { mode ->
+                isHtmlFullscreen = false
+                isHtmlTextInputActive = false
+                viewModel.selectMode(mode)
+              },
+              onDismiss = { viewModel.dismissModeSwitcher() },
+            )
+          }
+
+          uiState.activeNotice?.let { notice ->
+            if (!uiState.isMaintenanceActive) {
+              NoticeOverlay(
+                notice = notice,
+                remainingSec = uiState.noticeRemainingSec,
+                onOpenLink = { url -> openExternalUrl(url) },
+                onDismiss = { viewModel.dismissNotice() },
+              )
+            }
+          }
+
+          uiState.activeAd?.let { ad ->
+            if (!uiState.isMaintenanceActive && uiState.activeNotice == null) {
+              PopupAdOverlay(
+                ad = ad,
+                remainingSec = uiState.adRemainingSec,
+                onOpenLink = { url -> openExternalUrl(url) },
+                onDismiss = { viewModel.dismissAd() },
+              )
+            }
+          }
+
+          if (uiState.isMaintenanceActive && !uiState.showModeSelector) {
+            MaintenanceOverlay(
+              message = uiState.remoteConfig.maintenance.message,
+              onExitApp = { finish() },
+            )
+          }
+        }
+      }
+    }
+  }
+
+  override fun onStart() {
+    super.onStart()
+    viewModel.onAppForegrounded()
+  }
+
+  override fun onResume() {
+    super.onResume()
+    activeWebView?.onResume()
+    val state = viewModel.uiState.value
+    val immersive = !state.showModeSelector && (state.selectedMode == AppMode.TV || isHtmlFullscreen)
+    applySystemBarsVisibility(immersive)
+  }
+
+  override fun onPause() {
+    activeWebView?.onPause()
+    super.onPause()
+  }
+
+  override fun onStop() {
+    viewModel.onAppBackgrounded()
+    super.onStop()
+  }
+
+  override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+    val state = viewModel.uiState.value
+    val hasComposeModal =
+      state.showModeSelector ||
+        state.showModeSwitcherDialog ||
+        state.isMaintenanceActive ||
+        state.activeNotice != null ||
+        state.activeAd != null
+
+    if (
+      !hasComposeModal &&
+        state.selectedMode == AppMode.TV &&
+        !isHtmlTextInputActive &&
+        activeWebView != null &&
+        isTvRemoteKey(event.keyCode)
+    ) {
+      val type =
+        when (event.action) {
+          KeyEvent.ACTION_DOWN -> "down"
+          KeyEvent.ACTION_UP -> "up"
+          else -> null
+        }
+      if (type != null) {
+        activeWebView?.evaluateJavascript(
+          "window.__rrOnTvKey && window.__rrOnTvKey('$type', ${event.keyCode});",
+          null,
+        )
+        return true
+      }
+    }
+    return super.dispatchKeyEvent(event)
+  }
+
+  private fun isTvRemoteKey(keyCode: Int): Boolean =
+    when (keyCode) {
+      KeyEvent.KEYCODE_DPAD_UP,
+      KeyEvent.KEYCODE_DPAD_DOWN,
+      KeyEvent.KEYCODE_DPAD_LEFT,
+      KeyEvent.KEYCODE_DPAD_RIGHT,
+      KeyEvent.KEYCODE_DPAD_CENTER,
+      KeyEvent.KEYCODE_ENTER,
+      KeyEvent.KEYCODE_NUMPAD_ENTER,
+      KeyEvent.KEYCODE_MENU,
+      KeyEvent.KEYCODE_CHANNEL_UP,
+      KeyEvent.KEYCODE_CHANNEL_DOWN,
+      KeyEvent.KEYCODE_INFO,
+      KeyEvent.KEYCODE_PROG_RED,
+      -> true
+      else -> false
+    }
+
+  private fun handleDoubleBackExit() {
+    val now = SystemClock.elapsedRealtime()
+    if (now - lastBackPressedMs < 2000L) {
+      finish()
+    } else {
+      lastBackPressedMs = now
+      Toast.makeText(this, getString(R.string.exit_press_again), Toast.LENGTH_SHORT).show()
+    }
+  }
+
+  private fun applySystemBarsVisibility(immersive: Boolean) {
+    WindowCompat.setDecorFitsSystemWindows(window, false)
+    val controller = WindowInsetsControllerCompat(window, window.decorView)
+    if (immersive) {
+      controller.systemBarsBehavior =
+        WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+      controller.hide(WindowInsetsCompat.Type.systemBars())
+    } else {
+      controller.show(WindowInsetsCompat.Type.systemBars())
+      controller.isAppearanceLightStatusBars = false
+      controller.isAppearanceLightNavigationBars = false
+    }
+  }
+
+  private fun openExternalUrl(rawUrl: String) {
+    val normalized =
+      rawUrl.trim().let {
+        if (it.startsWith("http://", ignoreCase = true) ||
+          it.startsWith("https://", ignoreCase = true) ||
+          it.startsWith("tg:", ignoreCase = true)
+        ) {
+          it
+        } else {
+          "https://$it"
+        }
+      }
+    try {
+      startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(normalized)))
+    } catch (_: Exception) {}
+  }
+}

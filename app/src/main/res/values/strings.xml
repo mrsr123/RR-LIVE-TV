@@ -1,0 +1,31 @@
+<resources>
+    <string name="app_name">RR LIVE TV</string>
+    <string name="mode_selector_badge">FIRST-TIME SETUP</string>
+    <string name="mode_selector_title">Choose Your Experience</string>
+    <string name="mode_selector_subtitle">Select Mobile or TV Mode. Your choice is saved automatically — you can switch anytime in Settings.</string>
+    <string name="mode_mobile_title">Mobile Mode</string>
+    <string name="mode_mobile_subtitle">Touch gestures, ambient glow, portrait &amp; landscape player</string>
+    <string name="mode_mobile_tag">Phone &amp; Tablet</string>
+    <string name="mode_tv_title">TV Mode</string>
+    <string name="mode_tv_subtitle">Full D-pad remote control, big-screen channels &amp; instant zapping</string>
+    <string name="mode_tv_tag">Android TV &amp; Box</string>
+    <string name="mode_switch_hint">Use Touch or Remote D-Pad (Up/Down/Left/Right + OK)</string>
+    <string name="mode_switch_dialog_title">Switch App Mode</string>
+    <string name="mode_switch_dialog_subtitle">Choose which interface to launch right now.</string>
+    <string name="mode_current_badge">ACTIVE</string>
+    <string name="btn_cancel">Cancel</string>
+    <string name="maintenance_badge">MAINTENANCE MODE</string>
+    <string name="maintenance_title">Service Temporarily Unavailable</string>
+    <string name="maintenance_default_msg">অ্যাপটি এখন মেইনটেন্যান্স মোডে আছে। কিছুক্ষণ পর আবার চেষ্টা করুন।</string>
+    <string name="maintenance_footer">Listening for live updates…</string>
+    <string name="notice_badge">ADMIN NOTICE</string>
+    <string name="notice_default_title">গুরুত্বপূর্ণ বিজ্ঞপ্তি</string>
+    <string name="notice_default_btn">ওপেন করুন</string>
+    <string name="btn_close">Close</string>
+    <string name="btn_skip_in">Skip in %1$ds</string>
+    <string name="ad_badge">SPONSORED</string>
+    <string name="ad_open_link">Visit Link</string>
+    <string name="ad_image_desc">Promotional popup banner</string>
+    <string name="exit_press_again">Press Back again to exit RR LIVE TV</string>
+    <string name="brand_icon_desc">RR LIVE TV logo</string>
+</resources>
