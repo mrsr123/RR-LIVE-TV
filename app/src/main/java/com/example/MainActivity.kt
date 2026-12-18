@@ -118,9 +118,16 @@ class MainActivity : ComponentActivity() {
         val immersive =
           !uiState.showModeSelector &&
             (uiState.selectedMode == AppMode.TV || isHtmlFullscreen)
-        applySystemBarsVisibility(immersive)
-        if (requestedOrientation != targetOrientation) {
-          requestedOrientation = targetOrientation
+        if (immersive) {
+          applySystemBarsVisibility(true)
+          if (requestedOrientation != targetOrientation) {
+            requestedOrientation = targetOrientation
+          }
+        } else {
+          if (requestedOrientation != targetOrientation) {
+            requestedOrientation = targetOrientation
+          }
+          applySystemBarsVisibility(false)
         }
       }
 

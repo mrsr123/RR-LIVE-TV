@@ -47,7 +47,6 @@ import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -239,6 +238,7 @@ fun RrWebViewContainer(
   var pageLoaded by remember(mode) { mutableStateOf(false) }
   var renderGeneration by remember(mode) { mutableStateOf(0) }
   var lastAppliedInsets by remember(mode) { mutableStateOf<List<Int>?>(null) }
+  var cachedPortraitInsets by remember(mode) { mutableStateOf<List<Int>?>(null) }
 
   LaunchedEffect(Unit) {
     withContext(Dispatchers.IO) {
@@ -448,16 +448,21 @@ fun RrWebViewContainer(
 
   LaunchedEffect(insetTopPx, insetBottomPx, insetLeftPx, insetRightPx, isFullscreen, pageLoaded) {
     if (!pageLoaded) return@LaunchedEffect
+    val rawInsets = listOf(insetTopPx, insetBottomPx, insetLeftPx, insetRightPx)
+    if (mode == AppMode.MOBILE && !isFullscreen && rawInsets.any { it > 0 }) {
+      cachedPortraitInsets = rawInsets
+    }
     val target =
       if (mode == AppMode.MOBILE && !isFullscreen) {
-        listOf(insetTopPx, insetBottomPx, insetLeftPx, insetRightPx)
+        if (rawInsets.all { it == 0 } && cachedPortraitInsets != null) {
+          cachedPortraitInsets!!
+        } else {
+          rawInsets
+        }
       } else {
         listOf(0, 0, 0, 0)
       }
     if (lastAppliedInsets == target) return@LaunchedEffect
-    if (!isFullscreen) {
-      delay(80L)
-    }
     lastAppliedInsets = target
     webView.evaluateJavascript(
       "(function(s){s.setProperty('--rr-sat','${target[0]}px');s.setProperty('--rr-sab','${target[1]}px');s.setProperty('--rr-sal','${target[2]}px');s.setProperty('--rr-sar','${target[3]}px');})(document.documentElement.style);",

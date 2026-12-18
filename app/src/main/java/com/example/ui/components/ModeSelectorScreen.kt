@@ -84,9 +84,8 @@ fun ModeSelectorScreen(
   }
 
   val backgroundBrush =
-    Brush.radialGradient(
-      colors = listOf(Color(0x55C92424), Color(0xFF14070B), RrObsidian),
-      radius = 1200f,
+    Brush.verticalGradient(
+      colors = listOf(Color(0xFF1A070D), Color(0xFF0B0508), RrObsidian),
     )
 
   BoxWithConstraints(
@@ -266,7 +265,7 @@ private fun ModeOptionCard(
     shape = RoundedCornerShape(24.dp),
     color = Color.Transparent,
     border = BorderStroke(borderWidth, borderColor),
-    shadowElevation = if (isFocused) 16.dp else 6.dp,
+    shadowElevation = 0.dp,
     modifier =
       modifier
         .scale(scale)

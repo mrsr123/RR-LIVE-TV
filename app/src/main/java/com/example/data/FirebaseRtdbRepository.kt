@@ -26,19 +26,21 @@ class FirebaseRtdbRepository(
 
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-  private val restClient =
+  private val restClient by lazy {
     OkHttpClient.Builder()
       .connectTimeout(10, TimeUnit.SECONDS)
       .readTimeout(15, TimeUnit.SECONDS)
       .writeTimeout(10, TimeUnit.SECONDS)
       .build()
+  }
 
-  private val sseClient =
+  private val sseClient by lazy {
     OkHttpClient.Builder()
       .connectTimeout(10, TimeUnit.SECONDS)
       .readTimeout(0, TimeUnit.MILLISECONDS)
       .retryOnConnectionFailure(true)
       .build()
+  }
 
   private val initialJson = prefs.getCachedConfigJson() ?: "{}"
   private val _rawConfigJson = MutableStateFlow(initialJson)

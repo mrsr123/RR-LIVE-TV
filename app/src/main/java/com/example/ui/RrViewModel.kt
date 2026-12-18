@@ -59,7 +59,9 @@ class RrViewModel(application: Application) : AndroidViewModel(application) {
   private var isForeground = false
 
   init {
-    repository.startListening()
+    viewModelScope.launch {
+      repository.startListening()
+    }
 
     viewModelScope.launch {
       repository.rawConfigJson.collect { raw ->
