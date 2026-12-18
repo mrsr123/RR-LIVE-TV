@@ -26,6 +26,6 @@
     <string name="ad_badge">SPONSORED</string>
     <string name="ad_open_link">Visit Link</string>
     <string name="ad_image_desc">Promotional popup banner</string>
-    <string name="exit_press_again">Press Back again to exit RR LIVE TV</string>
+    <string name="exit_press_again">Press again to exit</string>
     <string name="brand_icon_desc">RR LIVE TV logo</string>
 </resources>
