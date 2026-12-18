@@ -2,6 +2,9 @@
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
     <item>
         <shape android:shape="rectangle">
+            <size
+                android:width="320dp"
+                android:height="180dp" />
             <gradient
                 android:angle="135"
                 android:startColor="#1A060A"
@@ -10,8 +13,8 @@
         </shape>
     </item>
     <item
-        android:width="116dp"
-        android:height="116dp"
+        android:width="96dp"
+        android:height="96dp"
         android:drawable="@drawable/rr_logo"
         android:gravity="center" />
 </layer-list>

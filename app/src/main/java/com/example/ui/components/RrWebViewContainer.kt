@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import android.content.Context
 import android.annotation.SuppressLint
 import android.graphics.Color as AndroidColor
 import android.net.Uri
@@ -12,6 +13,7 @@ import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
+import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -40,13 +42,63 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.data.AppMode
+import java.io.File
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
+
+private object CacheHygiene {
+  private const val MAX_CACHE_BYTES = 16L * 1024L * 1024L
+  private const val TARGET_CACHE_BYTES = 4L * 1024L * 1024L
+
+  fun pruneIfOversized(context: Context) {
+    val appCtx = context.applicationContext
+    val dirs = buildList {
+      add(appCtx.cacheDir)
+      appCtx.externalCacheDir?.let { add(it) }
+      val webViewDir = File(appCtx.applicationInfo.dataDir, "app_webview")
+      add(File(webViewDir, "Default/Cache"))
+      add(File(webViewDir, "Default/GPUCache"))
+      add(File(webViewDir, "Default/Media Cache"))
+      add(File(webViewDir, "Cache"))
+    }
+    val files = mutableListOf<File>()
+    var totalSize = 0L
+    for (dir in dirs) {
+      if (!dir.exists() || !dir.isDirectory) continue
+      dir.walkTopDown().forEach { f ->
+        if (f.isFile) {
+          files.add(f)
+          totalSize += f.length()
+        }
+      }
+    }
+    if (totalSize <= MAX_CACHE_BYTES) return
+    files.sortBy { it.lastModified() }
+    for (f in files) {
+      if (totalSize <= TARGET_CACHE_BYTES) break
+      val len = f.length()
+      if (f.delete()) {
+        totalSize -= len
+      }
+    }
+  }
+
+  fun clearAllCache(context: Context) {
+    val appCtx = context.applicationContext
+    runCatching { appCtx.cacheDir.deleteRecursively() }
+    runCatching { appCtx.externalCacheDir?.deleteRecursively() }
+    val webViewDir = File(appCtx.applicationInfo.dataDir, "app_webview")
+    listOf("Default/Cache", "Default/GPUCache", "Default/Media Cache", "Default/IndexedDB", "Cache")
+      .forEach { rel -> runCatching { File(webViewDir, rel).deleteRecursively() } }
+  }
+}
 
 private object NativeWebFetcher {
   private val client =
@@ -94,6 +146,7 @@ private class RrAndroidBridge(
   private val onInputActiveChanged: (Boolean) -> Unit,
   private val onExitRequested: () -> Unit,
   private val onFetchTextResult: (String, String?) -> Unit,
+  private val onClearCacheRequested: () -> Unit,
 ) {
   @JavascriptInterface
   fun getRemoteConfigJson(): String = getRemoteJson()
@@ -121,6 +174,11 @@ private class RrAndroidBridge(
   @JavascriptInterface
   fun exit() {
     onExitRequested()
+  }
+
+  @JavascriptInterface
+  fun clearCacheData() {
+    onClearCacheRequested()
   }
 
   @JavascriptInterface
@@ -181,6 +239,12 @@ fun RrWebViewContainer(
   var pageLoaded by remember(mode) { mutableStateOf(false) }
   var renderGeneration by remember(mode) { mutableStateOf(0) }
   var lastAppliedInsets by remember(mode) { mutableStateOf<List<Int>?>(null) }
+
+  LaunchedEffect(Unit) {
+    withContext(Dispatchers.IO) {
+      CacheHygiene.pruneIfOversized(context)
+    }
+  }
   var pendingFileCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
   var customView by remember { mutableStateOf<View?>(null) }
   var customViewCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
@@ -237,6 +301,10 @@ fun RrWebViewContainer(
           textZoom = 100
         }
 
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+          setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+        }
+
         val bridge =
           RrAndroidBridge(
             getRemoteJson = { latestJson },
@@ -253,6 +321,15 @@ fun RrWebViewContainer(
                   "window.__rrOnNativeFetch && window.__rrOnNativeFetch($idJs, $bodyJs);",
                   null,
                 )
+              }
+            },
+            onClearCacheRequested = {
+              post {
+                runCatching { clearCache(true) }
+                runCatching { WebStorage.getInstance().deleteAllData() }
+                thread(isDaemon = true, name = "rr-cache-clear") {
+                  CacheHygiene.clearAllCache(context)
+                }
               }
             },
           )
