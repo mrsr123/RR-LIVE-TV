@@ -13,6 +13,7 @@ import android.webkit.RenderProcessGoneDetail
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebStorage
 import android.webkit.WebView
@@ -209,6 +210,7 @@ private class TvMediaBridge(
   private val onPlayStream: (String, Int) -> Unit,
   private val onStopStream: () -> Unit,
   private val onSetAspectMode: (String) -> Unit,
+  private val onPreloadLogos: (String) -> Unit,
 ) {
   @JavascriptInterface
   fun playStream(url: String, token: Int) {
@@ -223,6 +225,11 @@ private class TvMediaBridge(
   @JavascriptInterface
   fun setAspectMode(modeName: String) {
     onSetAspectMode(modeName)
+  }
+
+  @JavascriptInterface
+  fun preloadLogos(urlsJson: String) {
+    onPreloadLogos(urlsJson)
   }
 }
 
@@ -290,6 +297,11 @@ fun RrWebViewContainer(
   var isLifecyclePaused by remember(mode) { mutableStateOf(false) }
   val activeTvWebView = remember(mode) { arrayOfNulls<WebView>(1) }
 
+  val tvLogoCache =
+    remember(mode) {
+      if (mode == AppMode.TV) TvLogoCache(context) else null
+    }
+
   val tvPlayer =
     remember(mode) {
       if (mode == AppMode.TV) {
@@ -327,9 +339,10 @@ fun RrWebViewContainer(
     }
   }
 
-  DisposableEffect(tvPlayer) {
+  DisposableEffect(tvPlayer, tvLogoCache) {
     onDispose {
       tvPlayer?.release()
+      tvLogoCache?.release()
     }
   }
 
@@ -430,6 +443,7 @@ fun RrWebViewContainer(
                 runCatching { WebStorage.getInstance().deleteAllData() }
                 thread(isDaemon = true, name = "rr-cache-clear") {
                   CacheHygiene.clearAllCache(context)
+                  tvLogoCache?.clearAll()
                 }
               }
             },
@@ -442,6 +456,7 @@ fun RrWebViewContainer(
               onPlayStream = { url, token -> tvPlayer.playStream(url, token) },
               onStopStream = { tvPlayer.stopStream() },
               onSetAspectMode = { aspect -> post { tvAspectMode = aspect } },
+              onPreloadLogos = { urlsJson -> tvLogoCache?.preloadFromJson(urlsJson) },
             ),
             "AndroidTvPlayer",
           )
@@ -449,6 +464,19 @@ fun RrWebViewContainer(
 
         webViewClient =
           object : WebViewClient() {
+            override fun shouldInterceptRequest(
+              view: WebView?,
+              request: WebResourceRequest?,
+            ): WebResourceResponse? {
+              if (tvLogoCache != null && request != null && request.method.equals("GET", ignoreCase = true)) {
+                val u = request.url?.toString()
+                if (!u.isNullOrEmpty()) {
+                  tvLogoCache.interceptRequest(u)?.let { return it }
+                }
+              }
+              return super.shouldInterceptRequest(view, request)
+            }
+
             override fun shouldOverrideUrlLoading(
               view: WebView?,
               request: WebResourceRequest?,

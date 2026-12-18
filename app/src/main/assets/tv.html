@@ -1,8 +1,7 @@
 <!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"><title>RR LIVE TV</title>
 <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
 <link rel="preconnect" href="https://raw.githubusercontent.com" crossorigin>
-<link rel="preload" as="script" href="https://cdn.jsdelivr.net/npm/hls.js@1.5.7/dist/hls.min.js">
-<script async src="https://cdn.jsdelivr.net/npm/hls.js@1.5.7/dist/hls.min.js" onerror="var s=document.createElement('script');s.src='https://cdnjs.cloudflare.com/ajax/libs/hls.js/1.5.7/hls.min.js';s.onerror=function(){window.hlsFail=1};document.head.appendChild(s)"></script>
+<script>if(!(window.AndroidTvPlayer&&AndroidTvPlayer.playStream)){var hs=document.createElement('script');hs.async=true;hs.src='https://cdn.jsdelivr.net/npm/hls.js@1.5.7/dist/hls.min.js';hs.onerror=function(){var s=document.createElement('script');s.src='https://cdnjs.cloudflare.com/ajax/libs/hls.js/1.5.7/hls.min.js';s.onerror=function(){window.hlsFail=1};document.head.appendChild(s)};document.head.appendChild(hs);}</script>
 <style>
 *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent;outline:none;font-family:Roboto,-apple-system,"Segoe UI",Arial,sans-serif}
 html,body{width:100vw;height:100vh;background:#000;overflow:hidden;position:fixed;top:0;left:0;color:#fff;-webkit-user-select:none;user-select:none;touch-action:none}
@@ -260,7 +259,41 @@ var tt,ratioT,swT=0,lp,drag=null,dragKind='',swallow=false,sx=0,sy=0,okTimer,okH
 var rendered=0,lgH=42,tlH=46;
 var nativeTv=!!(window.AndroidTvPlayer&&AndroidTvPlayer.playStream);
 if(nativeTv)document.documentElement.classList.add('native-tv');
-var io=window.IntersectionObserver?new IntersectionObserver(function(es){es.forEach(function(en){if(en.isIntersecting||en.intersectionRatio>0){var im=en.target;io.unobserve(im);im.src=im.getAttribute('data-s')}})},{rootMargin:'320px'}):null;
+var logoRatio={},logoWarm={},logoQTimer=null,logoQSeq=0,listGen=0,listFillT=null;
+function preloadAllLogos(arr){
+  if(!arr||!arr.length)return;
+  var urls=[],seen={};
+  for(var i=0;i<arr.length;i++){
+    var u=arr[i]&&arr[i].logo;
+    if(u&&!seen[u]){seen[u]=1;urls.push(u)}
+  }
+  if(!urls.length)return;
+  if(nativeTv&&AndroidTvPlayer.preloadLogos){
+    try{AndroidTvPlayer.preloadLogos(JSON.stringify(urls))}catch(e){}
+  }
+  clearTimeout(logoQTimer);
+  var seq=++logoQSeq,idx0=0;
+  function pump(){
+    if(seq!==logoQSeq)return;
+    var end=Math.min(urls.length,idx0+18);
+    for(;idx0<end;idx0++){
+      (function(u){
+        if(logoWarm[u])return;
+        logoWarm[u]=1;
+        var im=new Image();
+        im.decoding='async';
+        im.referrerPolicy='no-referrer';
+        im.onload=function(){
+          var r=(im.naturalWidth&&im.naturalHeight)?(im.naturalWidth/im.naturalHeight):1;
+          logoRatio[u]=Math.max(0.88,Math.min(r,1.95));
+        };
+        im.src=u;
+      })(urls[idx0]);
+    }
+    if(idx0<urls.length)logoQTimer=setTimeout(pump,55);
+  }
+  pump();
+}
 
 function calcLgMetrics(){
   var H=window.innerHeight||720;
@@ -299,15 +332,22 @@ function showChCard(ch,ms){
   var t=$('toast');t.innerHTML='';t.className='chcard show';
   var d=document.createElement('div');d.className='tl';d.textContent=(ch.name.trim().charAt(0)||'?').toUpperCase();
   if(ch.logo){
+    var r0=logoRatio[ch.logo];
+    if(r0)d.style.width=Math.round(tlH*r0)+'px';
     var im=document.createElement('img');
     im.decoding='async';im.referrerPolicy='no-referrer';
-    im.onload=function(){
+    var doneCard=false;
+    function applyCard(){
+      if(doneCard)return;doneCard=true;
       var r=(im.naturalWidth&&im.naturalHeight)?(im.naturalWidth/im.naturalHeight):1;
       r=Math.max(0.88,Math.min(r,1.95));
+      logoRatio[ch.logo]=r;
       d.style.width=Math.round(tlH*r)+'px';
       d.className='tl im';d.textContent='';d.appendChild(im);
-    };
+    }
+    im.onload=applyCard;
     im.src=ch.logo;
+    if(im.complete&&im.naturalWidth>0)applyCard();
   }
   var info=document.createElement('div');info.className='cinfo';
   var nm=document.createElement('div');nm.className='cname';nm.textContent=ch.name;
@@ -549,6 +589,7 @@ function parse(txt,auto,note,noteMsg){
   }
   channels=out;cats=['All','Favorites'].concat(cs);
   if(cats.indexOf(cat)<0)cat='All';
+  preloadAllLogos(out);
   renderCats();$('allc').textContent=out.length+' CH';
   if(auto){
     booted=true;cat='All';setCat('All');
@@ -844,16 +885,24 @@ function logo(c){
   var d=document.createElement('div');d.className='lg';
   var ch=(c.name.trim().charAt(0)||'?').toUpperCase();
   if(c.logo){
+    var r0=logoRatio[c.logo];
+    if(r0){d._r=r0;d.style.width=Math.round(lgH*r0)+'px'}
     var im=document.createElement('img');
-    im.decoding='async';im.referrerPolicy='no-referrer';
-    im.onload=function(){
+    im.loading='eager';im.decoding='async';im.referrerPolicy='no-referrer';
+    var applied=false;
+    function showLogo(){
+      if(applied)return;applied=true;
       var r=(im.naturalWidth&&im.naturalHeight)?(im.naturalWidth/im.naturalHeight):1;
       r=Math.max(0.88,Math.min(r,1.95));
+      logoRatio[c.logo]=r;
       d._r=r;d.style.width=Math.round(lgH*r)+'px';
-    };
+      d.textContent='';d.appendChild(im);
+    }
+    im.onload=showLogo;
     im.onerror=function(){if(im.parentNode)d.removeChild(im);d.style.width='';d.textContent=ch};
-    d.appendChild(im);
-    if(io){im.setAttribute('data-s',c.logo);io.observe(im)}else im.src=c.logo;
+    im.src=c.logo;
+    if(im.complete&&im.naturalWidth>0)showLogo();
+    else d.textContent=ch;
   }else d.textContent=ch;
   return d;
 }
@@ -870,7 +919,7 @@ function row(c,i){
   bind(d,'chan');return d;
 }
 
-/* Lazy on-demand channel row rendering (eliminates background DOM lag on TV) */
+/* Batch row rendering so UI stays fast while all channel rows & logos warm up */
 function addRows(n){
   var f=document.createDocumentFragment(),e=Math.min(list.length,rendered+n);
   for(;rendered<e;rendered++)f.appendChild(row(list[rendered],rendered));
@@ -883,10 +932,18 @@ chEl.addEventListener('scroll',function(){
 },{passive:true});
 
 function renderList(){
-  if(io)io.disconnect();
+  clearTimeout(listFillT);
+  var gen=++listGen;
   chEl.innerHTML='';rendered=0;chEl.scrollTop=0;lastTv=null;
-  addRows(28);
+  addRows(36);
   $('cnt').textContent=list.length+' CH';
+  if(rendered<list.length){
+    listFillT=setTimeout(function fillMore(){
+      if(gen!==listGen||rendered>=list.length)return;
+      addRows(32);
+      if(rendered<list.length)listFillT=setTimeout(fillMore,65);
+    },120);
+  }
 }
 function renumber(kind){
   var el=kind==='cat'?catEl:chEl;
