@@ -41,6 +41,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.data.AppMode
 import java.io.File
 import java.util.concurrent.TimeUnit
@@ -202,6 +205,27 @@ private class RrAndroidBridge(
   }
 }
 
+private class TvMediaBridge(
+  private val onPlayStream: (String, Int) -> Unit,
+  private val onStopStream: () -> Unit,
+  private val onSetAspectMode: (String) -> Unit,
+) {
+  @JavascriptInterface
+  fun playStream(url: String, token: Int) {
+    onPlayStream(url, token)
+  }
+
+  @JavascriptInterface
+  fun stopStream() {
+    onStopStream()
+  }
+
+  @JavascriptInterface
+  fun setAspectMode(modeName: String) {
+    onSetAspectMode(modeName)
+  }
+}
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun RrWebViewContainer(
@@ -262,8 +286,59 @@ fun RrWebViewContainer(
   var pageLoaded by remember(mode) { mutableStateOf(false) }
   var renderGeneration by remember(mode) { mutableStateOf(0) }
   var lastAppliedInsets by remember(mode) { mutableStateOf<List<Int>?>(null) }
+  var tvAspectMode by remember(mode) { mutableStateOf("Fit") }
+  var isLifecyclePaused by remember(mode) { mutableStateOf(false) }
+  val activeTvWebView = remember(mode) { arrayOfNulls<WebView>(1) }
+
+  val tvPlayer =
+    remember(mode) {
+      if (mode == AppMode.TV) {
+        TvNativePlayer(context) { token, state ->
+          val wv = activeTvWebView[0] ?: return@TvNativePlayer
+          val safeState = JSONObject.quote(state)
+          wv.post {
+            wv.evaluateJavascript(
+              "window.__rrNativeState && window.__rrNativeState($token, $safeState);",
+              null,
+            )
+          }
+        }
+      } else {
+        null
+      }
+    }
+
+  val lifecycleOwner = LocalLifecycleOwner.current
+  DisposableEffect(lifecycleOwner, tvPlayer) {
+    if (tvPlayer == null) {
+      onDispose {}
+    } else {
+      val observer = LifecycleEventObserver { _, event ->
+        when (event) {
+          Lifecycle.Event.ON_PAUSE -> isLifecyclePaused = true
+          Lifecycle.Event.ON_RESUME -> isLifecyclePaused = false
+          else -> Unit
+        }
+      }
+      lifecycleOwner.lifecycle.addObserver(observer)
+      onDispose {
+        lifecycleOwner.lifecycle.removeObserver(observer)
+      }
+    }
+  }
+
+  DisposableEffect(tvPlayer) {
+    onDispose {
+      tvPlayer?.release()
+    }
+  }
+
+  LaunchedEffect(tvPlayer, isPausedByOverlay, isLifecyclePaused) {
+    tvPlayer?.setPaused(isPausedByOverlay || isLifecyclePaused)
+  }
 
   LaunchedEffect(mode) {
+    delay(15_000L)
     while (isActive) {
       withContext(Dispatchers.IO) {
         CacheHygiene.pruneIfOversized(context)
@@ -299,7 +374,7 @@ fun RrWebViewContainer(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT,
           )
-        setBackgroundColor(AndroidColor.BLACK)
+        setBackgroundColor(if (mode == AppMode.TV) AndroidColor.TRANSPARENT else AndroidColor.BLACK)
         setLayerType(View.LAYER_TYPE_NONE, null)
         overScrollMode = View.OVER_SCROLL_NEVER
         isHorizontalScrollBarEnabled = false
@@ -360,6 +435,17 @@ fun RrWebViewContainer(
             },
           )
         addJavascriptInterface(bridge, "Android")
+        if (tvPlayer != null) {
+          activeTvWebView[0] = this
+          addJavascriptInterface(
+            TvMediaBridge(
+              onPlayStream = { url, token -> tvPlayer.playStream(url, token) },
+              onStopStream = { tvPlayer.stopStream() },
+              onSetAspectMode = { aspect -> post { tvAspectMode = aspect } },
+            ),
+            "AndroidTvPlayer",
+          )
+        }
 
         webViewClient =
           object : WebViewClient() {
@@ -454,7 +540,8 @@ fun RrWebViewContainer(
       pendingFileCallback = null
       webView.stopLoading()
       webView.clearCache(false)
-      webView.loadUrl("about:blank")
+      (webView.parent as? ViewGroup)?.removeView(webView)
+      webView.removeAllViews()
       webView.destroy()
       thread(isDaemon = true, name = "rr-cache-prune") {
         CacheHygiene.pruneIfOversized(context)
@@ -499,6 +586,14 @@ fun RrWebViewContainer(
         .background(Color.Black)
         .testTag("player_webview_container"),
   ) {
+    if (tvPlayer != null) {
+      TvNativeVideoSurface(
+        tvPlayer = tvPlayer,
+        aspectMode = tvAspectMode,
+        modifier = Modifier.fillMaxSize(),
+      )
+    }
+
     key(mode, renderGeneration) {
       AndroidView(
         factory = { webView },
