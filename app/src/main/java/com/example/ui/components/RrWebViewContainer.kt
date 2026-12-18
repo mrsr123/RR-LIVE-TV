@@ -21,11 +21,12 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.calculateEndPadding
-import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -38,7 +39,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.data.AppMode
@@ -47,24 +47,29 @@ import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 
 private object CacheHygiene {
-  private const val MAX_CACHE_BYTES = 16L * 1024L * 1024L
-  private const val TARGET_CACHE_BYTES = 4L * 1024L * 1024L
+  private const val MAX_CACHE_BYTES = 8L * 1024L * 1024L
+  private const val TARGET_CACHE_BYTES = 2L * 1024L * 1024L
 
   fun pruneIfOversized(context: Context) {
     val appCtx = context.applicationContext
     val dirs = buildList {
       add(appCtx.cacheDir)
+      add(appCtx.codeCacheDir)
       appCtx.externalCacheDir?.let { add(it) }
       val webViewDir = File(appCtx.applicationInfo.dataDir, "app_webview")
       add(File(webViewDir, "Default/Cache"))
+      add(File(webViewDir, "Default/Code Cache"))
       add(File(webViewDir, "Default/GPUCache"))
       add(File(webViewDir, "Default/Media Cache"))
+      add(File(webViewDir, "Default/Service Worker"))
       add(File(webViewDir, "Cache"))
     }
     val files = mutableListOf<File>()
@@ -92,10 +97,18 @@ private object CacheHygiene {
   fun clearAllCache(context: Context) {
     val appCtx = context.applicationContext
     runCatching { appCtx.cacheDir.deleteRecursively() }
+    runCatching { appCtx.codeCacheDir.deleteRecursively() }
     runCatching { appCtx.externalCacheDir?.deleteRecursively() }
     val webViewDir = File(appCtx.applicationInfo.dataDir, "app_webview")
-    listOf("Default/Cache", "Default/GPUCache", "Default/Media Cache", "Default/IndexedDB", "Cache")
-      .forEach { rel -> runCatching { File(webViewDir, rel).deleteRecursively() } }
+    listOf(
+      "Default/Cache",
+      "Default/Code Cache",
+      "Default/GPUCache",
+      "Default/Media Cache",
+      "Default/Service Worker",
+      "Default/IndexedDB",
+      "Cache",
+    ).forEach { rel -> runCatching { File(webViewDir, rel).deleteRecursively() } }
   }
 }
 
@@ -206,27 +219,11 @@ fun RrWebViewContainer(
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
-  val layoutDirection = LocalLayoutDirection.current
   val safePadding = WindowInsets.safeDrawing.asPaddingValues()
 
-  val insetTopPx =
-    if (mode == AppMode.MOBILE && !isFullscreen) safePadding.calculateTopPadding().value.roundToInt()
-    else 0
-  val insetBottomPx =
+  val insetBottomDp =
     if (mode == AppMode.MOBILE && !isFullscreen) safePadding.calculateBottomPadding().value.roundToInt()
     else 0
-  val insetLeftPx =
-    if (mode == AppMode.MOBILE && !isFullscreen) {
-      safePadding.calculateStartPadding(layoutDirection).value.roundToInt()
-    } else {
-      0
-    }
-  val insetRightPx =
-    if (mode == AppMode.MOBILE && !isFullscreen) {
-      safePadding.calculateEndPadding(layoutDirection).value.roundToInt()
-    } else {
-      0
-    }
 
   val latestJson by rememberUpdatedState(rawConfigJson)
   val latestSwitchMode by rememberUpdatedState(onSwitchMode)
@@ -237,12 +234,15 @@ fun RrWebViewContainer(
 
   var pageLoaded by remember(mode) { mutableStateOf(false) }
   var renderGeneration by remember(mode) { mutableStateOf(0) }
-  var lastAppliedInsets by remember(mode) { mutableStateOf<List<Int>?>(null) }
-  var cachedPortraitInsets by remember(mode) { mutableStateOf<List<Int>?>(null) }
+  var lastAppliedBottomPx by remember(mode) { mutableStateOf<Int?>(null) }
+  var cachedPortraitBottomPx by remember(mode) { mutableStateOf<Int?>(null) }
 
-  LaunchedEffect(Unit) {
-    withContext(Dispatchers.IO) {
-      CacheHygiene.pruneIfOversized(context)
+  LaunchedEffect(mode) {
+    while (isActive) {
+      withContext(Dispatchers.IO) {
+        CacheHygiene.pruneIfOversized(context)
+      }
+      delay(120_000L)
     }
   }
   var pendingFileCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
@@ -422,8 +422,12 @@ fun RrWebViewContainer(
       pendingFileCallback?.onReceiveValue(null)
       pendingFileCallback = null
       webView.stopLoading()
+      webView.clearCache(false)
       webView.loadUrl("about:blank")
       webView.destroy()
+      thread(isDaemon = true, name = "rr-cache-prune") {
+        CacheHygiene.pruneIfOversized(context)
+      }
     }
   }
 
@@ -446,35 +450,44 @@ fun RrWebViewContainer(
     }
   }
 
-  LaunchedEffect(insetTopPx, insetBottomPx, insetLeftPx, insetRightPx, isFullscreen, pageLoaded) {
+  LaunchedEffect(insetBottomDp, isFullscreen, pageLoaded) {
     if (!pageLoaded) return@LaunchedEffect
-    val rawInsets = listOf(insetTopPx, insetBottomPx, insetLeftPx, insetRightPx)
-    if (mode == AppMode.MOBILE && !isFullscreen && rawInsets.any { it > 0 }) {
-      cachedPortraitInsets = rawInsets
+    if (mode == AppMode.MOBILE && !isFullscreen && insetBottomDp > 0) {
+      cachedPortraitBottomPx = insetBottomDp
     }
-    val target =
+    val targetBottom =
       if (mode == AppMode.MOBILE && !isFullscreen) {
-        if (rawInsets.all { it == 0 } && cachedPortraitInsets != null) {
-          cachedPortraitInsets!!
+        if (insetBottomDp == 0 && cachedPortraitBottomPx != null) {
+          cachedPortraitBottomPx!!
         } else {
-          rawInsets
+          insetBottomDp
         }
       } else {
-        listOf(0, 0, 0, 0)
+        0
       }
-    if (lastAppliedInsets == target) return@LaunchedEffect
-    lastAppliedInsets = target
+    if (lastAppliedBottomPx == targetBottom) return@LaunchedEffect
+    lastAppliedBottomPx = targetBottom
     webView.evaluateJavascript(
-      "(function(s){s.setProperty('--rr-sat','${target[0]}px');s.setProperty('--rr-sab','${target[1]}px');s.setProperty('--rr-sal','${target[2]}px');s.setProperty('--rr-sar','${target[3]}px');})(document.documentElement.style);",
+      "(function(s){s.setProperty('--rr-sat','0px');s.setProperty('--rr-sab','${targetBottom}px');s.setProperty('--rr-sal','0px');s.setProperty('--rr-sar','0px');})(document.documentElement.style);",
       null,
     )
   }
+
+  val safeWebModifier =
+    if (mode == AppMode.MOBILE && !isFullscreen) {
+      Modifier.windowInsetsPadding(
+        WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
+      )
+    } else {
+      Modifier
+    }
 
   Box(
     modifier =
       modifier
         .fillMaxSize()
         .background(Color.Black)
+        .then(safeWebModifier)
         .testTag("player_webview_container"),
   ) {
     key(mode, renderGeneration) {

@@ -42,19 +42,14 @@ class FirebaseRtdbRepository(
       .build()
   }
 
-  private val initialJson = prefs.getCachedConfigJson() ?: "{}"
-  private val _rawConfigJson = MutableStateFlow(initialJson)
+  private val _rawConfigJson = MutableStateFlow("{}")
   val rawConfigJson: StateFlow<String> = _rawConfigJson.asStateFlow()
 
-  private val _remoteConfig = MutableStateFlow(RemoteConfigParser.parse(initialJson))
+  private val _remoteConfig = MutableStateFlow(RemoteConfig())
   val remoteConfig: StateFlow<RemoteConfig> = _remoteConfig.asStateFlow()
 
-  @Volatile private var currentRoot: JSONObject =
-    try {
-      JSONObject(initialJson)
-    } catch (_: Exception) {
-      JSONObject()
-    }
+  @Volatile private var currentRoot: JSONObject = JSONObject()
+  @Volatile private var cacheLoaded = false
 
   private var streamJob: Job? = null
   private var activeSseCall: okhttp3.Call? = null
@@ -63,6 +58,7 @@ class FirebaseRtdbRepository(
     if (streamJob?.isActive == true) return
     streamJob =
       scope.launch {
+        loadCachedConfigIfNeeded()
         // Immediate REST snapshot so cold start catches up right away, then stay on SSE.
         fetchConfigSnapshot()
         var backoffMs = 1200L
@@ -73,6 +69,20 @@ class FirebaseRtdbRepository(
           delay(backoffMs)
         }
       }
+  }
+
+  @Synchronized
+  private fun loadCachedConfigIfNeeded() {
+    if (cacheLoaded) return
+    cacheLoaded = true
+    val cached = prefs.getCachedConfigJson() ?: return
+    if (cached.isBlank() || cached == "{}") return
+    try {
+      val root = JSONObject(cached)
+      currentRoot = root
+      _rawConfigJson.value = cached
+      _remoteConfig.value = RemoteConfigParser.parse(root)
+    } catch (_: Exception) {}
   }
 
   fun stopListening() {

@@ -104,6 +104,9 @@ class MainActivity : ComponentActivity() {
       val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
       LaunchedEffect(uiState.selectedMode, uiState.showModeSelector, isHtmlFullscreen) {
+        val isTvDevice =
+          (getSystemService(UI_MODE_SERVICE) as? android.app.UiModeManager)?.currentModeType ==
+            android.content.res.Configuration.UI_MODE_TYPE_TELEVISION
         val targetOrientation =
           when {
             uiState.showModeSelector || uiState.selectedMode == null ->
@@ -116,8 +119,11 @@ class MainActivity : ComponentActivity() {
               ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
           }
         val immersive =
-          !uiState.showModeSelector &&
-            (uiState.selectedMode == AppMode.TV || isHtmlFullscreen)
+          if (uiState.showModeSelector) {
+            isTvDevice
+          } else {
+            uiState.selectedMode == AppMode.TV || isHtmlFullscreen
+          }
         if (immersive) {
           applySystemBarsVisibility(true)
           if (requestedOrientation != targetOrientation) {
@@ -217,7 +223,11 @@ class MainActivity : ComponentActivity() {
     activeWebView?.onResume()
     activeWebView?.resumeTimers()
     val state = viewModel.uiState.value
-    val immersive = !state.showModeSelector && (state.selectedMode == AppMode.TV || isHtmlFullscreen)
+    val isTvDevice =
+      (getSystemService(UI_MODE_SERVICE) as? android.app.UiModeManager)?.currentModeType ==
+        android.content.res.Configuration.UI_MODE_TYPE_TELEVISION
+    val immersive =
+      if (state.showModeSelector) isTvDevice else (state.selectedMode == AppMode.TV || isHtmlFullscreen)
     applySystemBarsVisibility(immersive)
   }
 

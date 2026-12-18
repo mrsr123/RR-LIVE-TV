@@ -9,6 +9,7 @@ import com.example.data.AppPreferences
 import com.example.data.FirebaseRtdbRepository
 import com.example.data.NoticeConfig
 import com.example.data.RemoteConfig
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -59,7 +60,7 @@ class RrViewModel(application: Application) : AndroidViewModel(application) {
   private var isForeground = false
 
   init {
-    viewModelScope.launch {
+    viewModelScope.launch(Dispatchers.IO) {
       repository.startListening()
     }
 
@@ -78,8 +79,10 @@ class RrViewModel(application: Application) : AndroidViewModel(application) {
 
   fun onAppForegrounded() {
     isForeground = true
-    repository.startListening()
-    repository.refreshConfigNow()
+    viewModelScope.launch(Dispatchers.IO) {
+      repository.startListening()
+      repository.refreshConfigNow()
+    }
 
     val mode = _uiState.value.selectedMode
     if (mode != null) {

@@ -83,18 +83,18 @@ fun ModeSelectorScreen(
     mobileFocusRequester.requestFocus()
   }
 
-  val backgroundBrush =
+  val backgroundBrush = remember {
     Brush.verticalGradient(
       colors = listOf(Color(0xFF1A070D), Color(0xFF0B0508), RrObsidian),
     )
+  }
 
   BoxWithConstraints(
     modifier =
       modifier
         .fillMaxSize()
         .background(backgroundBrush)
-        .safeDrawingPadding()
-        .padding(horizontal = 20.dp, vertical = 16.dp),
+        .safeDrawingPadding(),
   ) {
     val isWide = maxWidth >= 560.dp
 
@@ -102,6 +102,10 @@ fun ModeSelectorScreen(
       modifier =
         Modifier
           .fillMaxSize()
+          .padding(
+            horizontal = if (isWide) 40.dp else 20.dp,
+            vertical = if (isWide) 28.dp else 16.dp,
+          )
           .verticalScroll(rememberScrollState()),
       horizontalAlignment = Alignment.CenterHorizontally,
       verticalArrangement = Arrangement.Center,
