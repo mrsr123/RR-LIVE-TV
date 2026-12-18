@@ -63,6 +63,13 @@ class MainActivity : ComponentActivity() {
       window.attributes = lp
     }
     window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    val initialState = viewModel.uiState.value
+    val isTvCold =
+      (getSystemService(UI_MODE_SERVICE) as? android.app.UiModeManager)?.currentModeType ==
+        android.content.res.Configuration.UI_MODE_TYPE_TELEVISION
+    val initialImmersive =
+      if (initialState.showModeSelector) isTvCold else (initialState.selectedMode == AppMode.TV)
+    applySystemBarsVisibility(initialImmersive)
 
     onBackPressedDispatcher.addCallback(
       this,
@@ -264,15 +271,19 @@ class MainActivity : ComponentActivity() {
         }
       }
       if (isTvRemoteKey(event.keyCode)) {
+        val needsUp =
+          event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
+            event.keyCode == KeyEvent.KEYCODE_ENTER ||
+            event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER
         val type =
           when (event.action) {
             KeyEvent.ACTION_DOWN -> "down"
-            KeyEvent.ACTION_UP -> "up"
+            KeyEvent.ACTION_UP -> if (needsUp) "up" else return true
             else -> null
           }
         if (type != null) {
           activeWebView?.evaluateJavascript(
-            "window.__rrOnTvKey && window.__rrOnTvKey('$type', ${event.keyCode});",
+            "window.__rrOnTvKey && window.__rrOnTvKey('$type',${event.keyCode});",
             null,
           )
           return true

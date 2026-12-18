@@ -61,6 +61,7 @@ class RrViewModel(application: Application) : AndroidViewModel(application) {
 
   init {
     viewModelScope.launch(Dispatchers.IO) {
+      if (initialMode == null) delay(450L)
       repository.startListening()
     }
 
@@ -79,7 +80,9 @@ class RrViewModel(application: Application) : AndroidViewModel(application) {
 
   fun onAppForegrounded() {
     isForeground = true
+    val showSelector = _uiState.value.showModeSelector
     viewModelScope.launch(Dispatchers.IO) {
+      if (showSelector) delay(450L)
       repository.startListening()
       repository.refreshConfigNow()
     }
@@ -107,7 +110,10 @@ class RrViewModel(application: Application) : AndroidViewModel(application) {
         showModeSwitcherDialog = false,
       )
     }
-    repository.registerInstallAndVisit(mode)
+    viewModelScope.launch(Dispatchers.IO) {
+      repository.startListening()
+      repository.registerInstallAndVisit(mode)
+    }
     if (isForeground) {
       startHeartbeatLoop(mode)
     }

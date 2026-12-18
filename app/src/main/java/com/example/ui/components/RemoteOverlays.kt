@@ -701,7 +701,7 @@ fun ModeSwitchDialog(
         .fillMaxSize()
         .background(Color.Black.copy(alpha = 0.78f))
         .safeDrawingPadding()
-        .padding(20.dp)
+        .padding(24.dp)
         .clickable(onClick = onDismiss)
         .testTag("mode_switch_dialog"),
     contentAlignment = Alignment.Center,
@@ -718,7 +718,7 @@ fun ModeSwitchDialog(
           .clickable(enabled = false, onClick = {}),
     ) {
       Column(
-        modifier = Modifier.padding(20.dp),
+        modifier = Modifier.verticalScroll(rememberScrollState()).padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
       ) {
         Text(

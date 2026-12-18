@@ -103,8 +103,8 @@ fun ModeSelectorScreen(
         Modifier
           .fillMaxSize()
           .padding(
-            horizontal = if (isWide) 40.dp else 20.dp,
-            vertical = if (isWide) 28.dp else 16.dp,
+            horizontal = if (isWide) 48.dp else 20.dp,
+            vertical = if (isWide) 36.dp else 16.dp,
           )
           .verticalScroll(rememberScrollState()),
       horizontalAlignment = Alignment.CenterHorizontally,
@@ -112,7 +112,7 @@ fun ModeSelectorScreen(
     ) {
       Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (isWide) 12.dp else 14.dp),
       ) {
         Image(
           painter = painterResource(id = R.drawable.rr_logo),
@@ -120,9 +120,9 @@ fun ModeSelectorScreen(
           contentScale = ContentScale.Crop,
           modifier =
             Modifier
-              .size(if (isWide) 60.dp else 54.dp)
-              .clip(RoundedCornerShape(16.dp))
-              .border(1.5.dp, RrCrimson.copy(alpha = 0.7f), RoundedCornerShape(16.dp)),
+              .size(if (isWide) 48.dp else 54.dp)
+              .clip(RoundedCornerShape(14.dp))
+              .border(1.5.dp, RrCrimson.copy(alpha = 0.7f), RoundedCornerShape(14.dp)),
         )
         Column {
           Surface(
@@ -134,30 +134,32 @@ fun ModeSelectorScreen(
               text = stringResource(R.string.mode_selector_badge),
               style = MaterialTheme.typography.labelSmall,
               color = RrAmber,
-              modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+              modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
             )
           }
-          Spacer(modifier = Modifier.height(4.dp))
+          Spacer(modifier = Modifier.height(3.dp))
           Text(
             text = stringResource(R.string.app_name),
             fontFamily = RrDisplayFont,
             fontWeight = FontWeight.ExtraBold,
-            fontSize = if (isWide) 28.sp else 24.sp,
+            fontSize = if (isWide) 24.sp else 24.sp,
             letterSpacing = 2.sp,
             color = Color.White,
           )
         }
       }
 
-      Spacer(modifier = Modifier.height(16.dp))
+      Spacer(modifier = Modifier.height(if (isWide) 10.dp else 16.dp))
 
       Text(
         text = stringResource(R.string.mode_selector_title),
-        style = MaterialTheme.typography.headlineMedium,
+        style =
+          if (isWide) MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp)
+          else MaterialTheme.typography.headlineMedium,
         color = Color.White,
         textAlign = TextAlign.Center,
       )
-      Spacer(modifier = Modifier.height(6.dp))
+      Spacer(modifier = Modifier.height(4.dp))
       Text(
         text = stringResource(R.string.mode_selector_subtitle),
         style = MaterialTheme.typography.bodyMedium,
@@ -166,7 +168,7 @@ fun ModeSelectorScreen(
         modifier = Modifier.widthIn(max = 540.dp),
       )
 
-      Spacer(modifier = Modifier.height(24.dp))
+      Spacer(modifier = Modifier.height(if (isWide) 14.dp else 24.dp))
 
       if (isWide) {
         Row(
@@ -227,7 +229,7 @@ fun ModeSelectorScreen(
         }
       }
 
-      Spacer(modifier = Modifier.height(20.dp))
+      Spacer(modifier = Modifier.height(if (isWide) 12.dp else 20.dp))
 
       Text(
         text = stringResource(R.string.mode_switch_hint),
@@ -255,7 +257,7 @@ private fun ModeOptionCard(
   val borderColor = if (isFocused) RrGold else RrGlassBorder.copy(alpha = 0.35f)
   val borderWidth = if (isFocused) 2.5.dp else 1.dp
 
-  val cardBrush =
+  val cardBrush = remember(isFocused, accentColor) {
     Brush.linearGradient(
       colors =
         if (isFocused) {
@@ -264,16 +266,17 @@ private fun ModeOptionCard(
           listOf(accentColor.copy(alpha = 0.16f), RrObsidianCard, Color(0xFF0A060A))
         },
     )
+  }
 
   Surface(
-    shape = RoundedCornerShape(24.dp),
+    shape = RoundedCornerShape(22.dp),
     color = Color.Transparent,
     border = BorderStroke(borderWidth, borderColor),
     shadowElevation = 0.dp,
     modifier =
       modifier
         .scale(scale)
-        .clip(RoundedCornerShape(24.dp))
+        .clip(RoundedCornerShape(22.dp))
         .background(cardBrush)
         .onFocusChanged { isFocused = it.isFocused }
         .focusable()
@@ -293,8 +296,8 @@ private fun ModeOptionCard(
         .clickable(onClick = onClick),
   ) {
     Column(
-      modifier = Modifier.padding(20.dp),
-      verticalArrangement = Arrangement.spacedBy(12.dp),
+      modifier = Modifier.padding(16.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
       Row(
         modifier = Modifier.fillMaxWidth(),
@@ -304,17 +307,17 @@ private fun ModeOptionCard(
         Box(
           modifier =
             Modifier
-              .size(54.dp)
-              .clip(RoundedCornerShape(16.dp))
+              .size(48.dp)
+              .clip(RoundedCornerShape(14.dp))
               .background(accentColor.copy(alpha = 0.22f))
-              .border(1.dp, accentColor.copy(alpha = 0.55f), RoundedCornerShape(16.dp)),
+              .border(1.dp, accentColor.copy(alpha = 0.55f), RoundedCornerShape(14.dp)),
           contentAlignment = Alignment.Center,
         ) {
           Icon(
             painter = icon,
             contentDescription = title,
             tint = accentColor,
-            modifier = Modifier.size(30.dp),
+            modifier = Modifier.size(26.dp),
           )
         }
 

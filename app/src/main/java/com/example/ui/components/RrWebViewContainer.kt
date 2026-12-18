@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import android.content.Context
+import android.content.res.Configuration
 import android.annotation.SuppressLint
 import android.graphics.Color as AndroidColor
 import android.net.Uri
@@ -21,12 +22,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -38,8 +35,11 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.data.AppMode
 import java.io.File
@@ -219,11 +219,38 @@ fun RrWebViewContainer(
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
-  val safePadding = WindowInsets.safeDrawing.asPaddingValues()
+  val density = LocalDensity.current
+  val isPortraitViewport =
+    LocalConfiguration.current.orientation != Configuration.ORIENTATION_LANDSCAPE
+  val safeInsets = WindowInsets.safeDrawing
 
-  val insetBottomDp =
-    if (mode == AppMode.MOBILE && !isFullscreen) safePadding.calculateBottomPadding().value.roundToInt()
-    else 0
+  val rawTopDp = with(density) { safeInsets.getTop(this).toDp().value.roundToInt() }
+  val rawBottomDp = with(density) { safeInsets.getBottom(this).toDp().value.roundToInt() }
+  val rawLeftDp =
+    with(density) { safeInsets.getLeft(this, LayoutDirection.Ltr).toDp().value.roundToInt() }
+  val rawRightDp =
+    with(density) { safeInsets.getRight(this, LayoutDirection.Ltr).toDp().value.roundToInt() }
+
+  var cachedPortraitTopDp by remember(mode) { mutableStateOf<Int?>(null) }
+  var cachedPortraitBottomDp by remember(mode) { mutableStateOf<Int?>(null) }
+
+  if (mode == AppMode.MOBILE && !isFullscreen && isPortraitViewport) {
+    if (rawTopDp > 0) cachedPortraitTopDp = rawTopDp
+    if (rawBottomDp > 0) cachedPortraitBottomDp = rawBottomDp
+  }
+
+  val targetTopDp =
+    if (mode == AppMode.MOBILE && !isFullscreen) {
+      if (rawTopDp > 0) rawTopDp else (cachedPortraitTopDp ?: 0)
+    } else 0
+  val targetBottomDp =
+    if (mode == AppMode.MOBILE && !isFullscreen) {
+      if (rawBottomDp > 0) rawBottomDp else (cachedPortraitBottomDp ?: 0)
+    } else 0
+  val targetLeftDp = if (mode == AppMode.MOBILE && !isFullscreen) rawLeftDp else 0
+  val targetRightDp = if (mode == AppMode.MOBILE && !isFullscreen) rawRightDp else 0
+
+  val latestInsetsTuple by rememberUpdatedState(listOf(targetTopDp, targetBottomDp, targetLeftDp, targetRightDp))
 
   val latestJson by rememberUpdatedState(rawConfigJson)
   val latestSwitchMode by rememberUpdatedState(onSwitchMode)
@@ -234,8 +261,7 @@ fun RrWebViewContainer(
 
   var pageLoaded by remember(mode) { mutableStateOf(false) }
   var renderGeneration by remember(mode) { mutableStateOf(0) }
-  var lastAppliedBottomPx by remember(mode) { mutableStateOf<Int?>(null) }
-  var cachedPortraitBottomPx by remember(mode) { mutableStateOf<Int?>(null) }
+  var lastAppliedInsets by remember(mode) { mutableStateOf<List<Int>?>(null) }
 
   LaunchedEffect(mode) {
     while (isActive) {
@@ -350,6 +376,11 @@ fun RrWebViewContainer(
             override fun onPageFinished(view: WebView?, url: String?) {
               super.onPageFinished(view, url)
               if (url != null && url != "about:blank") {
+                val ins = latestInsetsTuple
+                view?.evaluateJavascript(
+                  "(function(s){s.setProperty('--rr-sat','${ins[0]}px');s.setProperty('--rr-sab','${ins[1]}px');s.setProperty('--rr-sal','${ins[2]}px');s.setProperty('--rr-sar','${ins[3]}px');})(document.documentElement.style);",
+                  null,
+                )
                 pageLoaded = true
                 view?.onResume()
                 view?.resumeTimers()
@@ -450,44 +481,22 @@ fun RrWebViewContainer(
     }
   }
 
-  LaunchedEffect(insetBottomDp, isFullscreen, pageLoaded) {
+  LaunchedEffect(targetTopDp, targetBottomDp, targetLeftDp, targetRightDp, pageLoaded) {
     if (!pageLoaded) return@LaunchedEffect
-    if (mode == AppMode.MOBILE && !isFullscreen && insetBottomDp > 0) {
-      cachedPortraitBottomPx = insetBottomDp
-    }
-    val targetBottom =
-      if (mode == AppMode.MOBILE && !isFullscreen) {
-        if (insetBottomDp == 0 && cachedPortraitBottomPx != null) {
-          cachedPortraitBottomPx!!
-        } else {
-          insetBottomDp
-        }
-      } else {
-        0
-      }
-    if (lastAppliedBottomPx == targetBottom) return@LaunchedEffect
-    lastAppliedBottomPx = targetBottom
+    val current = listOf(targetTopDp, targetBottomDp, targetLeftDp, targetRightDp)
+    if (lastAppliedInsets == current) return@LaunchedEffect
+    lastAppliedInsets = current
     webView.evaluateJavascript(
-      "(function(s){s.setProperty('--rr-sat','0px');s.setProperty('--rr-sab','${targetBottom}px');s.setProperty('--rr-sal','0px');s.setProperty('--rr-sar','0px');})(document.documentElement.style);",
+      "(function(s){s.setProperty('--rr-sat','${current[0]}px');s.setProperty('--rr-sab','${current[1]}px');s.setProperty('--rr-sal','${current[2]}px');s.setProperty('--rr-sar','${current[3]}px');})(document.documentElement.style);",
       null,
     )
   }
-
-  val safeWebModifier =
-    if (mode == AppMode.MOBILE && !isFullscreen) {
-      Modifier.windowInsetsPadding(
-        WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
-      )
-    } else {
-      Modifier
-    }
 
   Box(
     modifier =
       modifier
         .fillMaxSize()
         .background(Color.Black)
-        .then(safeWebModifier)
         .testTag("player_webview_container"),
   ) {
     key(mode, renderGeneration) {
