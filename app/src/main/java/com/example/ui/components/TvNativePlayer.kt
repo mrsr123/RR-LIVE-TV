@@ -23,6 +23,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -48,6 +49,7 @@ class TvNativePlayer(
   private var currentToken = 0
   private var currentUrl = ""
   private var triedHlsFallback = false
+  private var renderedFirstFrameForCurrent = false
   private var released = false
   private var pausedByLifecycle = false
   private var active = false
@@ -114,7 +116,7 @@ class TvNativePlayer(
   val playerView: PlayerView =
     PlayerView(context).apply {
       useController = false
-      setKeepContentOnPlayerReset(true)
+      setKeepContentOnPlayerReset(false)
       setShutterBackgroundColor(AndroidColor.BLACK)
       resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
       player = exoPlayer
@@ -126,25 +128,41 @@ class TvNativePlayer(
         if (released || currentToken == 0) return
         when (playbackState) {
           Player.STATE_BUFFERING -> onStateChanged(currentToken, "buffering")
-          Player.STATE_READY -> if (exoPlayer.playWhenReady) onStateChanged(currentToken, "playing")
+          Player.STATE_READY ->
+            if (exoPlayer.playWhenReady && (renderedFirstFrameForCurrent || isAudioOnlyReady())) {
+              onStateChanged(currentToken, "playing")
+            }
           Player.STATE_ENDED -> onStateChanged(currentToken, "ended")
           Player.STATE_IDLE -> Unit
         }
       }
 
+      override fun onTracksChanged(tracks: Tracks) {
+        if (released || currentToken == 0) return
+        if (exoPlayer.playWhenReady && isAudioOnlyReady()) {
+          onStateChanged(currentToken, "playing")
+        }
+      }
+
       override fun onIsPlayingChanged(isPlaying: Boolean) {
         if (released || currentToken == 0) return
-        if (isPlaying) onStateChanged(currentToken, "playing")
+        if (isPlaying && (renderedFirstFrameForCurrent || isAudioOnlyReady())) {
+          onStateChanged(currentToken, "playing")
+        }
       }
 
       override fun onRenderedFirstFrame() {
         if (released || currentToken == 0) return
-        onStateChanged(currentToken, "playing")
+        renderedFirstFrameForCurrent = true
+        if (exoPlayer.playWhenReady) {
+          onStateChanged(currentToken, "playing")
+        }
       }
 
       override fun onPlayerError(error: PlaybackException) {
         if (released || currentToken == 0) return
         if (isBehindLiveWindow(error)) {
+          renderedFirstFrameForCurrent = false
           exoPlayer.seekToDefaultPosition()
           exoPlayer.prepare()
           exoPlayer.playWhenReady = !pausedByLifecycle
@@ -169,10 +187,11 @@ class TvNativePlayer(
       currentToken = token
       currentUrl = url.trim()
       triedHlsFallback = false
+      renderedFirstFrameForCurrent = false
       active = currentUrl.isNotEmpty()
+      exoPlayer.stop()
+      exoPlayer.clearMediaItems()
       if (!active) {
-        exoPlayer.stop()
-        exoPlayer.clearMediaItems()
         return@runOnMain
       }
       val looksHls =
@@ -222,6 +241,7 @@ class TvNativePlayer(
   }
 
   private fun prepareUrl(url: String, forceHls: Boolean) {
+    renderedFirstFrameForCurrent = false
     val builder = MediaItem.Builder().setUri(Uri.parse(url))
     if (forceHls) {
       builder.setMimeType(MimeTypes.APPLICATION_M3U8)
@@ -231,6 +251,13 @@ class TvNativePlayer(
     exoPlayer.setMediaItem(builder.build(), true)
     exoPlayer.prepare()
     exoPlayer.playWhenReady = !pausedByLifecycle
+  }
+
+  private fun isAudioOnlyReady(): Boolean {
+    val tracks = exoPlayer.currentTracks
+    return exoPlayer.playbackState == Player.STATE_READY &&
+      !tracks.isEmpty &&
+      tracks.groups.none { it.type == C.TRACK_TYPE_VIDEO }
   }
 
   private fun isBehindLiveWindow(error: PlaybackException): Boolean {
