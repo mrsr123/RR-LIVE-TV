@@ -28,6 +28,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -55,8 +56,11 @@ class MainActivity : ComponentActivity() {
   private var isHtmlTextInputActive = false
   private var lastBackPressedMs = 0L
   private var lastImmersiveApplied: Boolean? = null
+  private var activityCreateMs = 0L
 
   override fun onCreate(savedInstanceState: Bundle?) {
+    activityCreateMs = SystemClock.elapsedRealtime()
+    setTheme(R.style.Theme_MyApplication)
     super.onCreate(savedInstanceState)
     enableEdgeToEdge(
       statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
@@ -116,12 +120,27 @@ class MainActivity : ComponentActivity() {
     setContent {
       val uiState by viewModel.uiState.collectAsStateWithLifecycle()
       var initialContentReady by remember { mutableStateOf(false) }
+      // Paint SplashScreenOverlay on frame 1 before instantiating heavy WebView/ExoPlayer/OkHttp.
+      var mountContent by remember { mutableStateOf(!uiState.showSplash) }
+
+      LaunchedEffect(Unit) {
+        if (!mountContent) {
+          withFrameNanos {}
+          withFrameNanos {}
+          mountContent = true
+        }
+      }
 
       LaunchedEffect(uiState.showSplash) {
         if (!uiState.showSplash) return@LaunchedEffect
-        val startMs = SystemClock.elapsedRealtime()
-        delay(1850L)
-        while (!initialContentReady && SystemClock.elapsedRealtime() - startMs < 2750L) {
+        val splashShownMs = SystemClock.elapsedRealtime()
+        val elapsedSinceTap = splashShownMs - activityCreateMs
+        val targetTotalMs = 1900L
+        val remainingToTarget = (targetTotalMs - elapsedSinceTap).coerceAtLeast(0L)
+        // Ensure at least a brief smooth animation if cold boot already took ~1.5s+.
+        val waitMs = maxOf(remainingToTarget, 650L)
+        delay(waitMs)
+        while (!initialContentReady && SystemClock.elapsedRealtime() - splashShownMs < 1850L) {
           delay(60L)
         }
         viewModel.dismissSplash()
@@ -169,10 +188,11 @@ class MainActivity : ComponentActivity() {
               onSelectMode = { mode ->
                 isHtmlFullscreen = false
                 isHtmlTextInputActive = false
+                mountContent = true
                 viewModel.selectMode(mode)
               },
             )
-          } else {
+          } else if (mountContent) {
             RrWebViewContainer(
               mode = currentMode,
               rawConfigJson = uiState.rawConfigJson,
