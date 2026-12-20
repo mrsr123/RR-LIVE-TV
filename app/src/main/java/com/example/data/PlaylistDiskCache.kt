@@ -138,12 +138,43 @@ object PlaylistDiskCache {
       add(DEFAULT_MIRROR_URL)
     }.distinct()
 
+    val winner = java.util.concurrent.CompletableFuture<String?>()
+    val remaining = java.util.concurrent.atomic.AtomicInteger(candidates.size)
+    val calls = java.util.concurrent.CopyOnWriteArrayList<okhttp3.Call>()
     for (url in candidates) {
-      val body = fetchUrl(url)
-      if (body != null && isValidPlaylist(body)) {
-        save(context, mode, body)
-        return body
+      thread(isDaemon = true, name = "rr-pl-race") {
+        val req =
+          Request.Builder()
+            .url(url)
+            .header("User-Agent", "RR-LIVE-TV/1.0.5")
+            .header("Cache-Control", "no-cache")
+            .get()
+            .build()
+        val call = prefetchClient.newCall(req)
+        calls.add(call)
+        try {
+          if (!winner.isDone) {
+            call.execute().use { resp ->
+              if (resp.isSuccessful) {
+                val body = resp.body?.string()
+                if (body != null && isValidPlaylist(body) && winner.complete(body)) {
+                  calls.forEach { if (it !== call) runCatching { it.cancel() } }
+                }
+              }
+            }
+          }
+        } catch (_: Exception) {
+        } finally {
+          if (remaining.decrementAndGet() == 0 && !winner.isDone) {
+            winner.complete(null)
+          }
+        }
       }
+    }
+    val result = runCatching { winner.get(10, TimeUnit.SECONDS) }.getOrNull()
+    if (result != null && isValidPlaylist(result)) {
+      save(context, mode, result)
+      return result
     }
     return null
   }
@@ -154,21 +185,4 @@ object PlaylistDiskCache {
       ?.let { m ->
         "https://raw.githubusercontent.com/${m.groupValues[1]}/${m.groupValues[2]}/${m.groupValues[3]}"
       } ?: url
-
-  private fun fetchUrl(url: String): String? {
-    val req =
-      Request.Builder()
-        .url(url)
-        .header("User-Agent", "RR-LIVE-TV/1.0.5")
-        .header("Cache-Control", "no-cache")
-        .get()
-        .build()
-    return try {
-      prefetchClient.newCall(req).execute().use { resp ->
-        if (!resp.isSuccessful) null else resp.body?.string()
-      }
-    } catch (_: Exception) {
-      null
-    }
-  }
 }

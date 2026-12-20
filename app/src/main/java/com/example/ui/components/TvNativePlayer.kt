@@ -30,16 +30,20 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.BehindLiveWindowException
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.UnrecognizedInputFormatException
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import java.util.concurrent.TimeUnit
 import okhttp3.ConnectionPool
+import okhttp3.Interceptor
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 
 @OptIn(UnstableApi::class)
 class TvNativePlayer(
@@ -60,15 +64,39 @@ class TvNativePlayer(
     (am?.isLowRamDevice == true) || ((am?.memoryClass ?: 64) <= 128)
   }
 
+  // Prevent CDNs/proxies from serving stale HLS playlists that flash earlier live moments.
+  private val freshManifestInterceptor = Interceptor { chain ->
+    val req = chain.request()
+    val path = req.url.encodedPath.lowercase()
+    val query = req.url.encodedQuery?.lowercase().orEmpty()
+    val isManifest =
+      path.endsWith(".m3u8") ||
+        path.endsWith(".m3u") ||
+        path.endsWith(".mpd") ||
+        query.contains("m3u8")
+    val nextReq =
+      if (isManifest) {
+        req.newBuilder()
+          .header("Cache-Control", "no-cache, no-store, must-revalidate")
+          .header("Pragma", "no-cache")
+          .build()
+      } else {
+        req
+      }
+    chain.proceed(nextReq)
+  }
+
   private val streamClient: OkHttpClient =
     OkHttpClient.Builder()
-      .connectTimeout(6, TimeUnit.SECONDS)
-      .readTimeout(12, TimeUnit.SECONDS)
-      .writeTimeout(8, TimeUnit.SECONDS)
+      .protocols(listOf(Protocol.HTTP_1_1, Protocol.HTTP_2))
+      .connectTimeout(10, TimeUnit.SECONDS)
+      .readTimeout(20, TimeUnit.SECONDS)
+      .writeTimeout(10, TimeUnit.SECONDS)
       .followRedirects(true)
       .followSslRedirects(true)
       .retryOnConnectionFailure(true)
-      .connectionPool(ConnectionPool(if (isLowRam) 4 else 6, 90, TimeUnit.SECONDS))
+      .addInterceptor(freshManifestInterceptor)
+      .connectionPool(ConnectionPool(if (isLowRam) 4 else 8, 120, TimeUnit.SECONDS))
       .build()
 
   private val dataSourceFactory =
@@ -77,31 +105,55 @@ class TvNativePlayer(
         "Mozilla/5.0 (Linux; Android 12; TV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
       )
 
+  // Televizo-grade live TV cushion: enough buffer to eliminate repeated stalling on IPTV HLS/TS.
   private val loadControl =
     DefaultLoadControl.Builder()
       .setBufferDurationsMs(
-        if (isLowRam) 10_000 else 14_000, // minBufferMs: smooth cushion without OOM
-        if (isLowRam) 18_000 else 32_000, // maxBufferMs
-        if (isLowRam) 900 else 750,       // bufferForPlaybackMs: Televizo-fast zap start
-        2_000,                            // bufferForPlaybackAfterRebufferMs: stable recovery
+        if (isLowRam) 15_000 else 22_000, // minBufferMs: smooth continuous playback
+        if (isLowRam) 32_000 else 50_000, // maxBufferMs: handles bursty IPTV CDNs
+        if (isLowRam) 1_600 else 1_400,   // bufferForPlaybackMs: fast start without instant underrun
+        if (isLowRam) 4_000 else 3_500,   // bufferForPlaybackAfterRebufferMs: solid recovery cushion
       )
-      .setBackBuffer(if (isLowRam) 0 else 3_000, false)
+      .setBackBuffer(0, false)            // no stale rewind buffer; saves RAM on Android 7 TV
       .setPrioritizeTimeOverSizeThresholds(true)
       .build()
+
+  // Smart retry policy for transient IPTV segment drops so ExoPlayer recovers smoothly without tearing down.
+  private val loadErrorPolicy =
+    object : DefaultLoadErrorHandlingPolicy(8) {
+      override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+        val base = super.getRetryDelayMsFor(loadErrorInfo)
+        if (base == C.TIME_UNSET) return C.TIME_UNSET
+        return (400L * (1L shl (loadErrorInfo.errorCount - 1).coerceIn(0, 3))).coerceAtMost(3_000L)
+      }
+    }
 
   private val extractorsFactory =
     DefaultExtractorsFactory()
       .setConstantBitrateSeekingEnabled(true)
 
+  private val hlsMediaSourceFactory =
+    HlsMediaSource.Factory(dataSourceFactory)
+      // Full packet prep prevents Android 7 hardware decoder GOP flashes & A/V glitches on IPTV TS.
+      .setAllowChunklessPreparation(false)
+      .setLoadErrorHandlingPolicy(loadErrorPolicy)
+
   private val mediaSourceFactory =
     DefaultMediaSourceFactory(context.applicationContext, extractorsFactory)
       .setDataSourceFactory(dataSourceFactory)
-      .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(6))
+      .setLoadErrorHandlingPolicy(loadErrorPolicy)
 
   private val renderersFactory =
     DefaultRenderersFactory(context.applicationContext)
       .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)
       .setEnableDecoderFallback(true)
+
+  private val liveConfig =
+    MediaItem.LiveConfiguration.Builder()
+      // Lock 1.0x speed so variable IPTV segment timing never warps speed or triggers stall loops.
+      .setMinPlaybackSpeed(1.0f)
+      .setMaxPlaybackSpeed(1.0f)
+      .build()
 
   val exoPlayer: ExoPlayer =
     ExoPlayer.Builder(context.applicationContext, renderersFactory)
@@ -116,6 +168,7 @@ class TvNativePlayer(
             .build(),
           true,
         )
+        setHandleAudioBecomingNoisy(true)
         playWhenReady = true
       }
 
@@ -200,9 +253,7 @@ class TvNativePlayer(
       if (!active) {
         return@runOnMain
       }
-      val looksHls =
-        currentUrl.contains(".m3u8", ignoreCase = true) ||
-          currentUrl.contains("format=m3u8", ignoreCase = true)
+      val looksHls = looksLikeHls(currentUrl)
       if (looksHls) triedHlsFallback = true
       prepareUrl(currentUrl, forceHls = looksHls)
     }
@@ -213,6 +264,7 @@ class TvNativePlayer(
       if (released) return@runOnMain
       active = false
       currentToken = 0
+      renderedFirstFrameForCurrent = false
       exoPlayer.playWhenReady = false
       exoPlayer.stop()
       exoPlayer.clearMediaItems()
@@ -228,6 +280,13 @@ class TvNativePlayer(
       } else if (active && currentUrl.isNotEmpty()) {
         if (exoPlayer.playbackState == Player.STATE_IDLE || exoPlayer.playbackState == Player.STATE_ENDED) {
           exoPlayer.prepare()
+        } else {
+          // Jump cleanly to live edge on resume so earlier live moments do not flash.
+          runCatching {
+            if (exoPlayer.isCurrentMediaItemLive) {
+              exoPlayer.seekToDefaultPosition()
+            }
+          }
         }
         exoPlayer.play()
       }
@@ -247,15 +306,31 @@ class TvNativePlayer(
     }
   }
 
+  private fun looksLikeHls(url: String): Boolean {
+    val l = url.lowercase()
+    return l.contains(".m3u8") ||
+      l.contains("format=m3u8") ||
+      l.contains("type=m3u8") ||
+      l.contains("output=m3u8") ||
+      l.contains("/hls/")
+  }
+
   private fun prepareUrl(url: String, forceHls: Boolean) {
     renderedFirstFrameForCurrent = false
-    val builder = MediaItem.Builder().setUri(Uri.parse(url))
+    val builder =
+      MediaItem.Builder()
+        .setUri(Uri.parse(url))
+        .setLiveConfiguration(liveConfig)
     if (forceHls) {
       builder.setMimeType(MimeTypes.APPLICATION_M3U8)
-    } else if (url.contains(".mpd", ignoreCase = true)) {
-      builder.setMimeType(MimeTypes.APPLICATION_MPD)
+      val source = hlsMediaSourceFactory.createMediaSource(builder.build())
+      exoPlayer.setMediaSource(source, true)
+    } else {
+      if (url.contains(".mpd", ignoreCase = true)) {
+        builder.setMimeType(MimeTypes.APPLICATION_MPD)
+      }
+      exoPlayer.setMediaItem(builder.build(), true)
     }
-    exoPlayer.setMediaItem(builder.build(), true)
     exoPlayer.prepare()
     exoPlayer.playWhenReady = !pausedByLifecycle
   }

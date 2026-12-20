@@ -78,7 +78,13 @@ class RrViewModel(application: Application) : AndroidViewModel(application) {
             remoteConfig = repository.remoteConfig.value,
           )
         }
-        PlaylistDiskCache.preloadIntoMemory(application, initialMode)
+        val cachedPl = PlaylistDiskCache.preloadIntoMemory(application, initialMode)
+        if (cachedPl.isEmpty()) {
+          val cfgSnapshot = repository.remoteConfig.value
+          viewModelScope.launch(Dispatchers.IO) {
+            PlaylistDiskCache.prefetchIfEmpty(application, initialMode, cfgSnapshot)
+          }
+        }
       }
       repository.startListening()
     }
