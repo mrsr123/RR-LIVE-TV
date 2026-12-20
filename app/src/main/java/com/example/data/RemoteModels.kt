@@ -134,7 +134,12 @@ object RemoteConfigParser {
           text = noticeObj?.optString("text", "") ?: "",
           linkUrl = noticeObj?.optString("linkUrl", "") ?: "",
           buttonText = noticeObj?.optString("buttonText", "") ?: "",
-          durationSec = optFlexibleInt(noticeObj, "duration").coerceAtLeast(0),
+          durationSec =
+            if (noticeObj != null && noticeObj.has("duration")) {
+              optFlexibleInt(noticeObj, "duration").coerceAtLeast(0)
+            } else {
+              optFlexibleInt(noticeObj, "durationSec").coerceAtLeast(0)
+            },
         ),
       ads =
         AdsConfig(
@@ -143,7 +148,12 @@ object RemoteConfigParser {
           imageUrl = adsObj?.optString("imageUrl", "") ?: "",
           note = adsObj?.optString("note", "") ?: "",
           linkUrl = adsObj?.optString("linkUrl", "") ?: "",
-          durationSec = optFlexibleInt(adsObj, "duration").coerceAtLeast(0),
+          durationSec =
+            if (adsObj != null && adsObj.has("duration")) {
+              optFlexibleInt(adsObj, "duration").coerceAtLeast(0)
+            } else {
+              optFlexibleInt(adsObj, "durationSec").coerceAtLeast(0)
+            },
         ),
     )
   }

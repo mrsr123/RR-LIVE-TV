@@ -1,8 +1,10 @@
 package com.example.ui.components
 
+import android.app.ActivityManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.os.Process
 import android.util.LruCache
 import android.webkit.WebResourceResponse
 import java.io.ByteArrayInputStream
@@ -23,29 +25,55 @@ internal class TvLogoCache(context: Context) {
 
   private data class CachedLogo(val mimeType: String, val bytes: ByteArray)
 
-  private val logoDir = File(context.applicationContext.filesDir, "tv_logos").apply { mkdirs() }
+  private val appContext = context.applicationContext
+  private val isLowRam: Boolean
+  private val maxMemBytes: Int
+  private val maxDiskBytes: Long
+  private val targetDiskBytes: Long
+  private val maxLogoDimPx: Int
+  private val poolSize: Int
+
+  init {
+    val am = appContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+    val memClassMb = am?.memoryClass ?: 64
+    isLowRam = (am?.isLowRamDevice == true) || memClassMb <= 128
+    maxMemBytes = if (isLowRam) 3 * 1024 * 1024 else 6 * 1024 * 1024
+    maxDiskBytes = if (isLowRam) 6L * 1024L * 1024L else 10L * 1024L * 1024L
+    targetDiskBytes = if (isLowRam) 4L * 1024L * 1024L else 7L * 1024L * 1024L
+    maxLogoDimPx = if (isLowRam) 128 else 160
+    poolSize = if (isLowRam) 3 else 4
+  }
+
+  private val legacyDir = File(appContext.filesDir, "tv_logos")
+  private val logoDir = File(appContext.filesDir, "tv_logos_v2").apply { mkdirs() }
   private val knownUrls = ConcurrentHashMap.newKeySet<String>()
   private val inFlight = ConcurrentHashMap<String, CompletableFuture<CachedLogo?>>()
 
   private val memoryCache =
-    object : LruCache<String, CachedLogo>(16 * 1024 * 1024) {
+    object : LruCache<String, CachedLogo>(maxMemBytes) {
       override fun sizeOf(key: String, value: CachedLogo): Int = value.bytes.size.coerceAtLeast(1)
     }
 
   private val executor =
-    Executors.newFixedThreadPool(8) { r ->
-      Thread(r, "rr-tv-logo").apply { isDaemon = true }
+    Executors.newFixedThreadPool(poolSize) { r ->
+      Thread {
+        Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
+        r.run()
+      }.apply {
+        name = "rr-tv-logo"
+        isDaemon = true
+      }
     }
 
   private val client =
     OkHttpClient.Builder()
       .dispatcher(
         Dispatcher(executor).apply {
-          maxRequests = 24
-          maxRequestsPerHost = 6
+          maxRequests = if (isLowRam) 6 else 10
+          maxRequestsPerHost = 3
         },
       )
-      .connectionPool(ConnectionPool(12, 60, TimeUnit.SECONDS))
+      .connectionPool(ConnectionPool(6, 45, TimeUnit.SECONDS))
       .connectTimeout(4, TimeUnit.SECONDS)
       .readTimeout(5, TimeUnit.SECONDS)
       .followRedirects(true)
@@ -54,39 +82,51 @@ internal class TvLogoCache(context: Context) {
 
   @Volatile private var released = false
 
+  init {
+    executor.execute {
+      if (legacyDir.exists()) {
+        runCatching { legacyDir.deleteRecursively() }
+      }
+      pruneDiskCacheIfNeeded()
+    }
+  }
+
   fun preloadFromJson(urlsJson: String) {
     if (released) return
-    val urls =
-      runCatching {
-        val arr = JSONArray(urlsJson)
-        buildList(arr.length()) {
-          for (i in 0 until arr.length()) {
-            val u = arr.optString(i, "").trim()
-            if (isHttpUrl(u)) add(u)
-          }
-        }
-      }.getOrNull() ?: return
-
-    for (u in urls) {
-      knownUrls.add(u)
-    }
-
-    // Queue background downloads for any logo not yet cached on disk/memory
-    for (u in urls) {
-      if (released) break
-      if (memoryCache.get(u) != null || readFromDisk(u) != null) continue
-      enqueueFetch(u)
-    }
-
     executor.execute {
+      if (released) return@execute
+      val urls =
+        runCatching {
+          val arr = JSONArray(urlsJson)
+          buildList(arr.length()) {
+            for (i in 0 until arr.length()) {
+              val u = arr.optString(i, "").trim()
+              if (isHttpUrl(u)) add(u)
+            }
+          }
+        }.getOrNull() ?: return@execute
+
+      for (u in urls) {
+        knownUrls.add(u)
+      }
+
+      // Warm visible logos first; cap eager disk preload on low-RAM TVs to save memory & storage.
+      val preloadLimit = if (isLowRam) 60 else 120
+      var queued = 0
+      for (u in urls) {
+        if (released || queued >= preloadLimit) break
+        if (memoryCache.get(u) != null || diskFileFor(u).exists()) continue
+        enqueueFetch(u)
+        queued++
+      }
+
       pruneDiskCacheIfNeeded()
     }
   }
 
   fun interceptRequest(url: String): WebResourceResponse? {
     if (released || !isHttpUrl(url)) return null
-    val isRegistered = knownUrls.contains(url)
-    if (!isRegistered) return null
+    if (!knownUrls.contains(url)) return null
 
     memoryCache.get(url)?.let { return toWebResourceResponse(it) }
     readFromDisk(url)?.let { cached ->
@@ -96,7 +136,7 @@ internal class TvLogoCache(context: Context) {
 
     val logo =
       try {
-        enqueueFetch(url).get(4500, TimeUnit.MILLISECONDS)
+        enqueueFetch(url).get(3200, TimeUnit.MILLISECONDS)
       } catch (_: Exception) {
         null
       }
@@ -108,6 +148,7 @@ internal class TvLogoCache(context: Context) {
     memoryCache.evictAll()
     inFlight.values.forEach { it.cancel(true) }
     inFlight.clear()
+    runCatching { legacyDir.deleteRecursively() }
     runCatching { logoDir.deleteRecursively() }
     runCatching { logoDir.mkdirs() }
   }
@@ -152,8 +193,11 @@ internal class TvLogoCache(context: Context) {
     val req =
       Request.Builder()
         .url(url)
-        .header("User-Agent", "Mozilla/5.0 (Linux; Android 11; Android TV) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36")
-        .header("Accept", "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8")
+        .header(
+          "User-Agent",
+          "Mozilla/5.0 (Linux; Android 11; Android TV) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36",
+        )
+        .header("Accept", "image/webp,image/png,image/jpeg,image/svg+xml,image/*,*/*;q=0.8")
         .get()
         .build()
 
@@ -165,7 +209,7 @@ internal class TvLogoCache(context: Context) {
 
       val headerMime = resp.header("Content-Type")?.substringBefore(';')?.trim()?.lowercase()
       val mime = resolveImageMime(headerMime, url, rawBytes) ?: return null
-      val optimized = optimizeOversizedRaster(rawBytes, mime)
+      val optimized = downscaleRasterIfNeeded(rawBytes, mime)
       val cached = CachedLogo(optimized.first, optimized.second)
       memoryCache.put(url, cached)
       writeToDisk(url, cached)
@@ -173,28 +217,63 @@ internal class TvLogoCache(context: Context) {
     }
   }
 
-  private fun optimizeOversizedRaster(bytes: ByteArray, mime: String): Pair<String, ByteArray> {
-    if (bytes.size <= 180_000 || mime == "image/svg+xml" || mime == "image/gif") {
+  private fun downscaleRasterIfNeeded(bytes: ByteArray, mime: String): Pair<String, ByteArray> {
+    if (mime == "image/svg+xml" || mime == "image/gif") {
       return mime to bytes
     }
     return try {
       val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
       BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-      val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
-      if (maxDim <= 256 || maxDim <= 0) return mime to bytes
+      val w = bounds.outWidth
+      val h = bounds.outHeight
+      val maxDim = maxOf(w, h)
+      if (maxDim <= 0 || (maxDim <= maxLogoDimPx && bytes.size <= 48_000)) {
+        return mime to bytes
+      }
 
       var sample = 1
-      while (maxDim / (sample * 2) >= 256) {
+      while (maxDim / (sample * 2) >= maxLogoDimPx) {
         sample *= 2
       }
-      val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-      val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return mime to bytes
+      val opts =
+        BitmapFactory.Options().apply {
+          inSampleSize = sample
+          inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+      val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return mime to bytes
+      val scaled =
+        if (maxOf(decoded.width, decoded.height) > maxLogoDimPx) {
+          val scale = maxLogoDimPx.toFloat() / maxOf(decoded.width, decoded.height).toFloat()
+          val nw = (decoded.width * scale).toInt().coerceAtLeast(1)
+          val nh = (decoded.height * scale).toInt().coerceAtLeast(1)
+          Bitmap.createScaledBitmap(decoded, nw, nh, true).also {
+            if (it !== decoded) decoded.recycle()
+          }
+        } else {
+          decoded
+        }
       val out = ByteArrayOutputStream()
-      bmp.compress(Bitmap.CompressFormat.PNG, 90, out)
-      bmp.recycle()
+      val hasAlpha = scaled.hasAlpha()
+      val useWebp = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R
+      val outMime =
+        when {
+          useWebp -> {
+            scaled.compress(Bitmap.CompressFormat.WEBP_LOSSY, 82, out)
+            "image/webp"
+          }
+          hasAlpha -> {
+            scaled.compress(Bitmap.CompressFormat.PNG, 85, out)
+            "image/png"
+          }
+          else -> {
+            scaled.compress(Bitmap.CompressFormat.JPEG, 82, out)
+            "image/jpeg"
+          }
+        }
+      scaled.recycle()
       val compressed = out.toByteArray()
       if (compressed.isNotEmpty() && compressed.size < bytes.size) {
-        "image/png" to compressed
+        outMime to compressed
       } else {
         mime to bytes
       }
@@ -203,35 +282,55 @@ internal class TvLogoCache(context: Context) {
     }
   }
 
+  private fun diskFileFor(url: String): File = File(logoDir, "${sha256(url)}.lg")
+
   private fun readFromDisk(url: String): CachedLogo? {
-    val key = sha256(url)
-    val metaFile = File(logoDir, "$key.meta")
-    val dataFile = File(logoDir, "$key.bin")
-    if (!metaFile.exists() || !dataFile.exists()) return null
+    val file = diskFileFor(url)
+    if (!file.exists()) return null
     return try {
-      val mime = metaFile.readText().trim().ifEmpty { "image/png" }
-      val bytes = dataFile.readBytes()
-      if (bytes.isEmpty()) null else CachedLogo(mime, bytes)
+      val all = file.readBytes()
+      if (all.size < 2) return null
+      val mime =
+        when (all[0].toInt()) {
+          1 -> "image/png"
+          2 -> "image/webp"
+          3 -> "image/jpeg"
+          4 -> "image/gif"
+          5 -> "image/svg+xml"
+          else -> "image/png"
+        }
+      val data = all.copyOfRange(1, all.size)
+      CachedLogo(mime, data)
     } catch (_: Exception) {
       null
     }
   }
 
   private fun writeToDisk(url: String, logo: CachedLogo) {
-    val key = sha256(url)
     runCatching {
-      File(logoDir, "$key.meta").writeText(logo.mimeType)
-      File(logoDir, "$key.bin").writeBytes(logo.bytes)
+      val tag: Byte =
+        when (logo.mimeType) {
+          "image/png" -> 1
+          "image/webp" -> 2
+          "image/jpeg" -> 3
+          "image/gif" -> 4
+          "image/svg+xml" -> 5
+          else -> 1
+        }
+      val payload = ByteArray(logo.bytes.size + 1)
+      payload[0] = tag
+      System.arraycopy(logo.bytes, 0, payload, 1, logo.bytes.size)
+      diskFileFor(url).writeBytes(payload)
     }
   }
 
   private fun pruneDiskCacheIfNeeded() {
     val files = logoDir.listFiles()?.toList() ?: return
     var total = files.sumOf { it.length() }
-    if (total <= MAX_DISK_BYTES) return
+    if (total <= maxDiskBytes) return
     val sorted = files.sortedBy { it.lastModified() }
     for (f in sorted) {
-      if (total <= TARGET_DISK_BYTES) break
+      if (total <= targetDiskBytes) break
       val len = f.length()
       if (f.delete()) total -= len
     }
@@ -283,12 +382,10 @@ internal class TvLogoCache(context: Context) {
 
   private fun sha256(value: String): String {
     val digest = MessageDigest.getInstance("SHA-256").digest(value.toByteArray())
-    return digest.joinToString("") { "%02x".format(it) }
+    return digest.take(16).joinToString("") { "%02x".format(it) }
   }
 
   companion object {
-    private const val MAX_DISK_BYTES = 24L * 1024L * 1024L
-    private const val TARGET_DISK_BYTES = 16L * 1024L * 1024L
-    private const val MAX_SINGLE_DOWNLOAD_BYTES = 4 * 1024 * 1024
+    private const val MAX_SINGLE_DOWNLOAD_BYTES = 2 * 1024 * 1024
   }
 }

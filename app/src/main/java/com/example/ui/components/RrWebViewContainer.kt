@@ -39,13 +39,17 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.data.AppMode
+import com.example.data.AssetVault
 import java.io.File
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
@@ -59,8 +63,8 @@ import okhttp3.Request
 import org.json.JSONObject
 
 private object CacheHygiene {
-  private const val MAX_CACHE_BYTES = 8L * 1024L * 1024L
-  private const val TARGET_CACHE_BYTES = 2L * 1024L * 1024L
+  private const val MAX_CACHE_BYTES = 4L * 1024L * 1024L
+  private const val TARGET_CACHE_BYTES = 1L * 1024L * 1024L
 
   fun pruneIfOversized(context: Context) {
     val appCtx = context.applicationContext
@@ -163,6 +167,7 @@ private class RrAndroidBridge(
   private val onExitRequested: () -> Unit,
   private val onFetchTextResult: (String, String?) -> Unit,
   private val onClearCacheRequested: () -> Unit,
+  private val onReloadRequested: () -> Unit,
 ) {
   @JavascriptInterface
   fun getRemoteConfigJson(): String = getRemoteJson()
@@ -195,6 +200,11 @@ private class RrAndroidBridge(
   @JavascriptInterface
   fun clearCacheData() {
     onClearCacheRequested()
+  }
+
+  @JavascriptInterface
+  fun reloadApp() {
+    onReloadRequested()
   }
 
   @JavascriptInterface
@@ -251,6 +261,7 @@ fun RrWebViewContainer(
 ) {
   val context = LocalContext.current
   val density = LocalDensity.current
+  val hostView = LocalView.current
   val isPortraitViewport =
     LocalConfiguration.current.orientation != Configuration.ORIENTATION_LANDSCAPE
   val safeInsets = WindowInsets.safeDrawing
@@ -372,15 +383,54 @@ fun RrWebViewContainer(
       }
     }
 
+  fun resolveInitialInsets(): List<Int> {
+    if (mode != AppMode.MOBILE || isFullscreen) return listOf(0, 0, 0, 0)
+    var top = targetTopDp
+    var bottom = targetBottomDp
+    var left = targetLeftDp
+    var right = targetRightDp
+    if (top <= 0 || (isPortraitViewport && bottom <= 0)) {
+      val rootInsets = ViewCompat.getRootWindowInsets(hostView)
+      if (rootInsets != null) {
+        val sys =
+          rootInsets.getInsets(
+            WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(),
+          )
+        val dens = context.resources.displayMetrics.density.coerceAtLeast(1f)
+        if (top <= 0) top = (sys.top / dens).roundToInt()
+        if (bottom <= 0) bottom = (sys.bottom / dens).roundToInt()
+        if (left <= 0) left = (sys.left / dens).roundToInt()
+        if (right <= 0) right = (sys.right / dens).roundToInt()
+      }
+    }
+    if (top <= 0 && isPortraitViewport) {
+      val resId = context.resources.getIdentifier("status_bar_height", "dimen", "android")
+      if (resId > 0) {
+        val px = context.resources.getDimensionPixelSize(resId)
+        val dens = context.resources.displayMetrics.density.coerceAtLeast(1f)
+        top = (px / dens).roundToInt()
+      }
+    }
+    return listOf(top.coerceAtLeast(0), bottom.coerceAtLeast(0), left.coerceAtLeast(0), right.coerceAtLeast(0))
+  }
+
+  fun loadProtectedPage(target: WebView) {
+    val baseUrl = AssetVault.baseUrlFor(mode)
+    val rawHtml = AssetVault.loadHtml(context, mode)
+    val htmlToLoad =
+      if (mode == AppMode.MOBILE) {
+        val ins = resolveInitialInsets()
+        lastAppliedInsets = ins
+        AssetVault.injectSafeAreaInsets(rawHtml, ins[0], ins[1], ins[2], ins[3])
+      } else {
+        rawHtml
+      }
+    target.loadDataWithBaseURL(baseUrl, htmlToLoad, "text/html", "UTF-8", baseUrl)
+  }
+
   val webView =
     remember(mode, renderGeneration) {
       pageLoaded = false
-      val assetUrl =
-        when (mode) {
-          AppMode.MOBILE -> "file:///android_asset/mobile.html"
-          AppMode.TV -> "file:///android_asset/tv.html"
-        }
-
       WebView(context).apply {
         layoutParams =
           ViewGroup.LayoutParams(
@@ -447,6 +497,12 @@ fun RrWebViewContainer(
                 }
               }
             },
+            onReloadRequested = {
+              post {
+                pageLoaded = false
+                loadProtectedPage(this)
+              }
+            },
           )
         addJavascriptInterface(bridge, "Android")
         if (tvPlayer != null) {
@@ -482,7 +538,7 @@ fun RrWebViewContainer(
               request: WebResourceRequest?,
             ): Boolean {
               val url = request?.url?.toString() ?: return false
-              if (url.startsWith("file://") || url.startsWith("about:")) return false
+              if (url.startsWith("file://") || url.startsWith("about:") || url.startsWith("data:")) return false
               latestOpenExternal(url)
               return true
             }
@@ -554,7 +610,7 @@ fun RrWebViewContainer(
 
         onResume()
         resumeTimers()
-        loadUrl(assetUrl)
+        loadProtectedPage(this)
       }
     }
 

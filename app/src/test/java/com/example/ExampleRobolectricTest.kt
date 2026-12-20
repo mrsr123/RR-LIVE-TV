@@ -105,5 +105,37 @@ class ExampleRobolectricTest {
     assertTrue(cfg.ads.hasContent)
     assertEquals(10, cfg.ads.durationSec)
   }
+
+  @Test
+  fun `remote config accepts durationSec fallback for notice and ads`() {
+    val json =
+      """
+      {
+        "notice": { "id": 1, "enabled": true, "title": "Info", "text": "Hello", "durationSec": 7 },
+        "ads": { "id": 2, "enabled": true, "note": "Offer", "durationSec": 12 }
+      }
+      """.trimIndent()
+    val cfg = RemoteConfigParser.parse(json)
+    assertEquals(7, cfg.notice.durationSec)
+    assertEquals(12, cfg.ads.durationSec)
+  }
+
+  @Test
+  fun `asset vault decrypts protected mobile and tv assets and injects insets`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val mobileHtml = com.example.data.AssetVault.loadHtml(context, AppMode.MOBILE)
+    val tvHtml = com.example.data.AssetVault.loadHtml(context, AppMode.TV)
+    assertTrue(mobileHtml.contains("</head>", ignoreCase = true))
+    assertTrue(mobileHtml.contains("reloadApp"))
+    assertTrue(tvHtml.contains("</head>", ignoreCase = true))
+    assertTrue(tvHtml.contains("reloadApp"))
+
+    val injected = com.example.data.AssetVault.injectSafeAreaInsets(mobileHtml, 28, 16, 0, 0)
+    val styleIdx = injected.indexOf("id=\"rr-init-insets\"")
+    val headCloseIdx = injected.indexOf("</head>", ignoreCase = true)
+    assertTrue(styleIdx in 0 until headCloseIdx)
+    assertTrue(injected.contains("--rr-sat:28px"))
+    assertTrue(injected.contains("--rr-sab:16px"))
+  }
 }
 

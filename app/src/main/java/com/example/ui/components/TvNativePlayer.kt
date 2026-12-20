@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import android.app.ActivityManager
 import android.content.Context
 import android.graphics.Color as AndroidColor
 import android.net.Uri
@@ -54,15 +55,20 @@ class TvNativePlayer(
   private var pausedByLifecycle = false
   private var active = false
 
+  private val isLowRam: Boolean = run {
+    val am = context.applicationContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+    (am?.isLowRamDevice == true) || ((am?.memoryClass ?: 64) <= 128)
+  }
+
   private val streamClient: OkHttpClient =
     OkHttpClient.Builder()
-      .connectTimeout(8, TimeUnit.SECONDS)
-      .readTimeout(15, TimeUnit.SECONDS)
-      .writeTimeout(10, TimeUnit.SECONDS)
+      .connectTimeout(6, TimeUnit.SECONDS)
+      .readTimeout(12, TimeUnit.SECONDS)
+      .writeTimeout(8, TimeUnit.SECONDS)
       .followRedirects(true)
       .followSslRedirects(true)
       .retryOnConnectionFailure(true)
-      .connectionPool(ConnectionPool(8, 2, TimeUnit.MINUTES))
+      .connectionPool(ConnectionPool(if (isLowRam) 4 else 6, 90, TimeUnit.SECONDS))
       .build()
 
   private val dataSourceFactory =
@@ -74,12 +80,12 @@ class TvNativePlayer(
   private val loadControl =
     DefaultLoadControl.Builder()
       .setBufferDurationsMs(
-        15_000, // minBufferMs: smooth cushion for IPTV CDN jitter
-        45_000, // maxBufferMs
-        1_200,  // bufferForPlaybackMs: fast channel zap start
-        2_500,  // bufferForPlaybackAfterRebufferMs: stable recovery
+        if (isLowRam) 10_000 else 14_000, // minBufferMs: smooth cushion without OOM
+        if (isLowRam) 18_000 else 32_000, // maxBufferMs
+        if (isLowRam) 900 else 750,       // bufferForPlaybackMs: Televizo-fast zap start
+        2_000,                            // bufferForPlaybackAfterRebufferMs: stable recovery
       )
-      .setBackBuffer(5_000, false)
+      .setBackBuffer(if (isLowRam) 0 else 3_000, false)
       .setPrioritizeTimeOverSizeThresholds(true)
       .build()
 
@@ -237,6 +243,7 @@ class TvNativePlayer(
       playerView.player = null
       exoPlayer.release()
       streamClient.dispatcher.executorService.shutdown()
+      streamClient.connectionPool.evictAll()
     }
   }
 

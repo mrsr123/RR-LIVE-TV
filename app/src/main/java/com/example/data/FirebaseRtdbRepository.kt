@@ -103,6 +103,8 @@ class FirebaseRtdbRepository(
       val req =
         Request.Builder()
           .url("$FIREBASE_RTDB_URL/$FIREBASE_APP_ROOT/config.json")
+          .header("Cache-Control", "no-cache")
+          .header("Pragma", "no-cache")
           .get()
           .build()
       try {
@@ -188,7 +190,9 @@ class FirebaseRtdbRepository(
     val serialized = root.toString()
     currentRoot = root
     if (serialized != _rawConfigJson.value) {
-      prefs.setCachedConfigJson(serialized)
+      if (serialized.length <= MAX_CACHED_CONFIG_CHARS) {
+        prefs.setCachedConfigJson(serialized)
+      }
       _rawConfigJson.value = serialized
       _remoteConfig.value = RemoteConfigParser.parse(root)
     }
@@ -266,6 +270,7 @@ class FirebaseRtdbRepository(
 
   companion object {
     private const val TAG = "FirebaseRtdbRepo"
+    private const val MAX_CACHED_CONFIG_CHARS = 1_500_000
     private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
   }
 }
