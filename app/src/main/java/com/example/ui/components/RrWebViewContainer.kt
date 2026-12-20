@@ -72,17 +72,10 @@ private object CacheHygiene {
 
   fun pruneIfOversized(context: Context) {
     val appCtx = context.applicationContext
+    // Never delete live Chromium app_webview files while WebView is running (prevents SIGSEGV/crashes).
     val dirs = buildList {
       add(appCtx.cacheDir)
-      add(appCtx.codeCacheDir)
       appCtx.externalCacheDir?.let { add(it) }
-      val webViewDir = File(appCtx.applicationInfo.dataDir, "app_webview")
-      add(File(webViewDir, "Default/Cache"))
-      add(File(webViewDir, "Default/Code Cache"))
-      add(File(webViewDir, "Default/GPUCache"))
-      add(File(webViewDir, "Default/Media Cache"))
-      add(File(webViewDir, "Default/Service Worker"))
-      add(File(webViewDir, "Cache"))
     }
     val files = mutableListOf<File>()
     var totalSize = 0L
@@ -154,9 +147,24 @@ private object NativeWebFetcher {
         .build()
     return try {
       client.newCall(req).execute().use { resp ->
-        if (!resp.isSuccessful) null else resp.body?.string()
+        if (!resp.isSuccessful) return null
+        val body = resp.body ?: return null
+        val len = body.contentLength()
+        if (len > 8L * 1024L * 1024L) return null
+        val stream = body.byteStream()
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        var total = 0
+        while (true) {
+          val n = stream.read(buf)
+          if (n <= 0) break
+          total += n
+          if (total > 8 * 1024 * 1024) return null
+          out.write(buf, 0, n)
+        }
+        out.toString(Charsets.UTF_8.name())
       }
-    } catch (_: Exception) {
+    } catch (_: Throwable) {
       null
     }
   }
@@ -175,6 +183,7 @@ private class RrAndroidBridge(
   private val getCachedPlaylistText: () -> String,
   private val onSaveCachedPlaylist: (String) -> Unit,
   private val onReadyNotified: () -> Unit,
+  private val onPreloadLogos: (String) -> Unit,
 ) {
   @JavascriptInterface
   fun getRemoteConfigJson(): String = getRemoteJson()
@@ -225,6 +234,11 @@ private class RrAndroidBridge(
   @JavascriptInterface
   fun notifyReady() {
     onReadyNotified()
+  }
+
+  @JavascriptInterface
+  fun preloadLogos(urlsJson: String) {
+    onPreloadLogos(urlsJson)
   }
 
   @JavascriptInterface
@@ -331,11 +345,10 @@ fun RrWebViewContainer(
   var tvAspectMode by remember(mode) { mutableStateOf("Fit") }
   var isLifecyclePaused by remember(mode) { mutableStateOf(false) }
   val activeTvWebView = remember(mode) { arrayOfNulls<WebView>(1) }
+  val disposedFlag = remember(mode, renderGeneration) { java.util.concurrent.atomic.AtomicBoolean(false) }
 
-  val tvLogoCache =
-    remember(mode) {
-      if (mode == AppMode.TV) TvLogoCache(context) else null
-    }
+  // Enable native RAM/disk WebP logo caching for BOTH TV and Mobile (instant logos + lower WebView RAM).
+  val logoCache = remember(mode) { TvLogoCache(context) }
 
   val tvPlayer =
     remember(mode) {
@@ -344,10 +357,14 @@ fun RrWebViewContainer(
           val wv = activeTvWebView[0] ?: return@TvNativePlayer
           val safeState = JSONObject.quote(state)
           wv.post {
-            wv.evaluateJavascript(
-              "window.__rrNativeState && window.__rrNativeState($token, $safeState);",
-              null,
-            )
+            if (!disposedFlag.get()) {
+              runCatching {
+                wv.evaluateJavascript(
+                  "window.__rrNativeState && window.__rrNativeState($token, $safeState);",
+                  null,
+                )
+              }
+            }
           }
         }
       } else {
@@ -374,10 +391,10 @@ fun RrWebViewContainer(
     }
   }
 
-  DisposableEffect(tvPlayer, tvLogoCache) {
+  DisposableEffect(tvPlayer, logoCache) {
     onDispose {
       tvPlayer?.release()
-      tvLogoCache?.release()
+      logoCache.release()
     }
   }
 
@@ -503,12 +520,16 @@ fun RrWebViewContainer(
             onExitRequested = { post { latestExit() } },
             onFetchTextResult = { reqId, body ->
               post {
-                val idJs = JSONObject.quote(reqId)
-                val bodyJs = if (body != null) JSONObject.quote(body) else "null"
-                evaluateJavascript(
-                  "window.__rrOnNativeFetch && window.__rrOnNativeFetch($idJs, $bodyJs);",
-                  null,
-                )
+                if (!disposedFlag.get()) {
+                  val idJs = JSONObject.quote(reqId)
+                  val bodyJs = if (body != null) JSONObject.quote(body) else "null"
+                  runCatching {
+                    evaluateJavascript(
+                      "window.__rrOnNativeFetch && window.__rrOnNativeFetch($idJs, $bodyJs);",
+                      null,
+                    )
+                  }
+                }
               }
             },
             onClearCacheRequested = {
@@ -518,19 +539,22 @@ fun RrWebViewContainer(
                 thread(isDaemon = true, name = "rr-cache-clear") {
                   CacheHygiene.clearAllCache(context)
                   PlaylistDiskCache.clearAll(context)
-                  tvLogoCache?.clearAll()
+                  logoCache.clearAll()
                 }
               }
             },
             onReloadRequested = {
               post {
-                pageLoaded = false
-                loadProtectedPage(this)
+                if (!disposedFlag.get()) {
+                  pageLoaded = false
+                  loadProtectedPage(this)
+                }
               }
             },
             getCachedPlaylistText = { PlaylistDiskCache.getMemory(mode) },
             onSaveCachedPlaylist = { txt -> PlaylistDiskCache.save(context, mode, txt) },
-            onReadyNotified = { post { latestInitialReady() } },
+            onReadyNotified = { post { if (!disposedFlag.get()) latestInitialReady() } },
+            onPreloadLogos = { urlsJson -> logoCache.preloadFromJson(urlsJson) },
           )
         addJavascriptInterface(bridge, "Android")
         if (tvPlayer != null) {
@@ -540,7 +564,7 @@ fun RrWebViewContainer(
               onPlayStream = { url, token -> tvPlayer.playStream(url, token) },
               onStopStream = { tvPlayer.stopStream() },
               onSetAspectMode = { aspect -> post { tvAspectMode = aspect } },
-              onPreloadLogos = { urlsJson -> tvLogoCache?.preloadFromJson(urlsJson) },
+              onPreloadLogos = { urlsJson -> logoCache.preloadFromJson(urlsJson) },
             ),
             "AndroidTvPlayer",
           )
@@ -552,10 +576,10 @@ fun RrWebViewContainer(
               view: WebView?,
               request: WebResourceRequest?,
             ): WebResourceResponse? {
-              if (tvLogoCache != null && request != null && request.method.equals("GET", ignoreCase = true)) {
+              if (request != null && request.method.equals("GET", ignoreCase = true)) {
                 val u = request.url?.toString()
                 if (!u.isNullOrEmpty()) {
-                  tvLogoCache.interceptRequest(u)?.let { return it }
+                  logoCache.interceptRequest(u)?.let { return it }
                 }
               }
               return super.shouldInterceptRequest(view, request)
@@ -658,12 +682,16 @@ fun RrWebViewContainer(
       withContext(Dispatchers.IO) {
         val cfg = runCatching { RemoteConfigParser.parse(latestJson) }.getOrNull() ?: return@withContext
         val fetched = PlaylistDiskCache.prefetchIfEmpty(context, mode, cfg)
-        if (!fetched.isNullOrEmpty()) {
+        if (!fetched.isNullOrEmpty() && !disposedFlag.get()) {
           webView.post {
-            webView.evaluateJavascript(
-              "window.__rrOnNativePlaylistPrefetch && window.__rrOnNativePlaylistPrefetch();",
-              null,
-            )
+            if (!disposedFlag.get()) {
+              runCatching {
+                webView.evaluateJavascript(
+                  "window.__rrOnNativePlaylistPrefetch && window.__rrOnNativePlaylistPrefetch();",
+                  null,
+                )
+              }
+            }
           }
         }
       }
@@ -673,16 +701,17 @@ fun RrWebViewContainer(
   DisposableEffect(webView) {
     onWebViewReady(webView)
     onDispose {
+      disposedFlag.set(true)
+      if (activeTvWebView[0] === webView) activeTvWebView[0] = null
       onInputActiveChanged(false)
       onFullscreenChanged(false)
       onWebViewDisposed(webView)
       pendingFileCallback?.onReceiveValue(null)
       pendingFileCallback = null
-      webView.stopLoading()
-      webView.clearCache(false)
-      (webView.parent as? ViewGroup)?.removeView(webView)
-      webView.removeAllViews()
-      webView.destroy()
+      runCatching { webView.stopLoading() }
+      runCatching { (webView.parent as? ViewGroup)?.removeView(webView) }
+      runCatching { webView.removeAllViews() }
+      runCatching { webView.destroy() }
       thread(isDaemon = true, name = "rr-cache-prune") {
         CacheHygiene.pruneIfOversized(context)
       }
@@ -690,33 +719,39 @@ fun RrWebViewContainer(
   }
 
   LaunchedEffect(rawConfigJson, pageLoaded) {
-    if (pageLoaded) {
+    if (pageLoaded && !disposedFlag.get()) {
       val quoted = JSONObject.quote(rawConfigJson)
-      webView.evaluateJavascript(
-        "window.__rrApplyRemoteConfig && window.__rrApplyRemoteConfig($quoted);",
-        null,
-      )
+      runCatching {
+        webView.evaluateJavascript(
+          "window.__rrApplyRemoteConfig && window.__rrApplyRemoteConfig($quoted);",
+          null,
+        )
+      }
     }
   }
 
   LaunchedEffect(isPausedByOverlay, pageLoaded) {
-    if (pageLoaded) {
-      webView.evaluateJavascript(
-        "window.__rrSetOverlayPaused && window.__rrSetOverlayPaused($isPausedByOverlay);",
-        null,
-      )
+    if (pageLoaded && !disposedFlag.get()) {
+      runCatching {
+        webView.evaluateJavascript(
+          "window.__rrSetOverlayPaused && window.__rrSetOverlayPaused($isPausedByOverlay);",
+          null,
+        )
+      }
     }
   }
 
   LaunchedEffect(targetTopDp, targetBottomDp, targetLeftDp, targetRightDp, pageLoaded) {
-    if (!pageLoaded) return@LaunchedEffect
+    if (!pageLoaded || disposedFlag.get()) return@LaunchedEffect
     val current = listOf(targetTopDp, targetBottomDp, targetLeftDp, targetRightDp)
     if (lastAppliedInsets == current) return@LaunchedEffect
     lastAppliedInsets = current
-    webView.evaluateJavascript(
-      "(function(s){s.setProperty('--rr-sat','${current[0]}px');s.setProperty('--rr-sab','${current[1]}px');s.setProperty('--rr-sal','${current[2]}px');s.setProperty('--rr-sar','${current[3]}px');})(document.documentElement.style);",
-      null,
-    )
+    runCatching {
+      webView.evaluateJavascript(
+        "(function(s){s.setProperty('--rr-sat','${current[0]}px');s.setProperty('--rr-sab','${current[1]}px');s.setProperty('--rr-sal','${current[2]}px');s.setProperty('--rr-sar','${current[3]}px');})(document.documentElement.style);",
+        null,
+      )
+    }
   }
 
   Box(

@@ -41,7 +41,7 @@ internal class TvLogoCache(context: Context) {
     maxDiskBytes = if (isLowRam) 6L * 1024L * 1024L else 10L * 1024L * 1024L
     targetDiskBytes = if (isLowRam) 4L * 1024L * 1024L else 7L * 1024L * 1024L
     maxLogoDimPx = if (isLowRam) 128 else 160
-    poolSize = if (isLowRam) 3 else 4
+    poolSize = if (isLowRam) 4 else 5
   }
 
   private val legacyDir = File(appContext.filesDir, "tv_logos")
@@ -92,9 +92,9 @@ internal class TvLogoCache(context: Context) {
   }
 
   fun preloadFromJson(urlsJson: String) {
-    if (released) return
-    executor.execute {
-      if (released) return@execute
+    if (released || executor.isShutdown) return
+    safeExecute {
+      if (released) return@safeExecute
       val urls =
         runCatching {
           val arr = JSONArray(urlsJson)
@@ -104,14 +104,14 @@ internal class TvLogoCache(context: Context) {
               if (isHttpUrl(u)) add(u)
             }
           }
-        }.getOrNull() ?: return@execute
+        }.getOrNull() ?: return@safeExecute
 
       for (u in urls) {
         knownUrls.add(u)
       }
 
-      // Warm visible logos first; cap eager disk preload on low-RAM TVs to save memory & storage.
-      val preloadLimit = if (isLowRam) 60 else 120
+      // Warm visible logos first; cap eager disk preload on low-RAM devices to save memory & storage.
+      val preloadLimit = if (isLowRam) 72 else 180
       var queued = 0
       for (u in urls) {
         if (released || queued >= preloadLimit) break
@@ -136,8 +136,8 @@ internal class TvLogoCache(context: Context) {
 
     val logo =
       try {
-        enqueueFetch(url).get(3200, TimeUnit.MILLISECONDS)
-      } catch (_: Exception) {
+        enqueueFetch(url).get(3800, TimeUnit.MILLISECONDS)
+      } catch (_: Throwable) {
         null
       }
     return logo?.let { toWebResourceResponse(it) }
@@ -164,27 +164,45 @@ internal class TvLogoCache(context: Context) {
     }
   }
 
+  private fun safeExecute(task: () -> Unit) {
+    if (released || executor.isShutdown) return
+    try {
+      executor.execute(task)
+    } catch (_: Throwable) {
+      // Ignore submissions racing with release().
+    }
+  }
+
   private fun enqueueFetch(url: String): CompletableFuture<CachedLogo?> {
     inFlight[url]?.let { return it }
     val promise = CompletableFuture<CachedLogo?>()
+    if (released || executor.isShutdown) {
+      promise.complete(null)
+      return promise
+    }
     val existing = inFlight.putIfAbsent(url, promise)
     if (existing != null) return existing
 
-    executor.execute {
-      var result: CachedLogo? = null
-      try {
-        if (!released) {
-          result =
-            memoryCache.get(url)
-              ?: readFromDisk(url)?.also { memoryCache.put(url, it) }
-              ?: downloadAndCache(url)
+    try {
+      executor.execute {
+        var result: CachedLogo? = null
+        try {
+          if (!released) {
+            result =
+              memoryCache.get(url)
+                ?: readFromDisk(url)?.also { memoryCache.put(url, it) }
+                ?: downloadAndCache(url)
+          }
+        } catch (_: Throwable) {
+          result = null
+        } finally {
+          promise.complete(result)
+          inFlight.remove(url, promise)
         }
-      } catch (_: Exception) {
-        result = null
-      } finally {
-        promise.complete(result)
-        inFlight.remove(url, promise)
       }
+    } catch (_: Throwable) {
+      promise.complete(null)
+      inFlight.remove(url, promise)
     }
     return promise
   }
@@ -201,20 +219,40 @@ internal class TvLogoCache(context: Context) {
         .get()
         .build()
 
-    return client.newCall(req).execute().use { resp ->
-      if (!resp.isSuccessful) return null
-      val body = resp.body ?: return null
-      val rawBytes = body.bytes()
-      if (rawBytes.isEmpty() || rawBytes.size > MAX_SINGLE_DOWNLOAD_BYTES) return null
+    return try {
+      client.newCall(req).execute().use { resp ->
+        if (!resp.isSuccessful) return null
+        val body = resp.body ?: return null
+        val contentLen = body.contentLength()
+        if (contentLen > MAX_SINGLE_DOWNLOAD_BYTES) return null
+        val rawBytes = readBoundedBytes(body.byteStream(), MAX_SINGLE_DOWNLOAD_BYTES) ?: return null
+        if (rawBytes.isEmpty()) return null
 
-      val headerMime = resp.header("Content-Type")?.substringBefore(';')?.trim()?.lowercase()
-      val mime = resolveImageMime(headerMime, url, rawBytes) ?: return null
-      val optimized = downscaleRasterIfNeeded(rawBytes, mime)
-      val cached = CachedLogo(optimized.first, optimized.second)
-      memoryCache.put(url, cached)
-      writeToDisk(url, cached)
-      cached
+        val headerMime = resp.header("Content-Type")?.substringBefore(';')?.trim()?.lowercase()
+        val mime = resolveImageMime(headerMime, url, rawBytes) ?: return null
+        val optimized = downscaleRasterIfNeeded(rawBytes, mime)
+        val cached = CachedLogo(optimized.first, optimized.second)
+        memoryCache.put(url, cached)
+        writeToDisk(url, cached)
+        cached
+      }
+    } catch (_: Throwable) {
+      null
     }
+  }
+
+  private fun readBoundedBytes(input: java.io.InputStream, maxBytes: Int): ByteArray? {
+    val out = ByteArrayOutputStream()
+    val buf = ByteArray(8192)
+    var total = 0
+    while (true) {
+      val read = input.read(buf)
+      if (read <= 0) break
+      total += read
+      if (total > maxBytes) return null
+      out.write(buf, 0, read)
+    }
+    return out.toByteArray()
   }
 
   private fun downscaleRasterIfNeeded(bytes: ByteArray, mime: String): Pair<String, ByteArray> {
@@ -277,7 +315,7 @@ internal class TvLogoCache(context: Context) {
       } else {
         mime to bytes
       }
-    } catch (_: Exception) {
+    } catch (_: Throwable) {
       mime to bytes
     }
   }

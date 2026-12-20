@@ -104,12 +104,14 @@ class MainActivity : ComponentActivity() {
           }
           val wv = activeWebView
           if (wv != null && state.selectedMode != null && !state.showModeSelector) {
-            wv.evaluateJavascript("window.__rrHandleBack ? window.__rrHandleBack() : false") { result ->
-              if (result == "true") {
-                return@evaluateJavascript
+            runCatching {
+              wv.evaluateJavascript("window.__rrHandleBack ? window.__rrHandleBack() : false") { result ->
+                if (result == "true") {
+                  return@evaluateJavascript
+                }
+                handleDoubleBackExit()
               }
-              handleDoubleBackExit()
-            }
+            }.onFailure { handleDoubleBackExit() }
           } else {
             handleDoubleBackExit()
           }
