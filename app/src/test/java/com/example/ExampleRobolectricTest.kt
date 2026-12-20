@@ -129,6 +129,10 @@ class ExampleRobolectricTest {
     assertTrue(mobileHtml.contains("reloadApp"))
     assertTrue(tvHtml.contains("</head>", ignoreCase = true))
     assertTrue(tvHtml.contains("reloadApp"))
+    assertTrue(mobileHtml.contains("getCachedPlaylist"))
+    assertTrue(mobileHtml.contains("notifyReady"))
+    assertTrue(tvHtml.contains("getCachedPlaylist"))
+    assertTrue(tvHtml.contains("notifyReady"))
 
     val injected = com.example.data.AssetVault.injectSafeAreaInsets(mobileHtml, 28, 16, 0, 0)
     val styleIdx = injected.indexOf("id=\"rr-init-insets\"")
@@ -136,6 +140,25 @@ class ExampleRobolectricTest {
     assertTrue(styleIdx in 0 until headCloseIdx)
     assertTrue(injected.contains("--rr-sat:28px"))
     assertTrue(injected.contains("--rr-sab:16px"))
+  }
+
+  @Test
+  fun `playlist disk cache validates saves preloads and clears`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    com.example.data.PlaylistDiskCache.clearAll(context)
+    assertEquals("", com.example.data.PlaylistDiskCache.preloadIntoMemory(context, AppMode.TV))
+    assertFalse(com.example.data.PlaylistDiskCache.isValidPlaylist("<html><body>404</body></html>"))
+    assertTrue(
+      com.example.data.PlaylistDiskCache.isValidPlaylist(
+        "#EXTM3U\n#EXTINF:-1,Test Channel\nhttps://example.com/live.m3u8",
+      ),
+    )
+
+    val sample = "#EXTM3U\n#EXTINF:-1,RR Demo\nhttps://example.com/demo.m3u8"
+    com.example.data.PlaylistDiskCache.save(context, AppMode.TV, sample)
+    assertEquals(sample, com.example.data.PlaylistDiskCache.getMemory(AppMode.TV))
+    com.example.data.PlaylistDiskCache.clearAll(context)
+    assertEquals("", com.example.data.PlaylistDiskCache.getMemory(AppMode.TV))
   }
 }
 

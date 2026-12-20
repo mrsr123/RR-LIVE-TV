@@ -28,4 +28,6 @@
     <string name="ad_image_desc">Promotional popup banner</string>
     <string name="exit_press_again">Press again to exit</string>
     <string name="brand_icon_desc">RR LIVE TV logo</string>
+    <string name="splash_live_badge">HD</string>
+    <string name="splash_loading_channels">চ্যানেল লোড হচ্ছে...</string>
 </resources>

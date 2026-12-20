@@ -17,12 +17,16 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.core.view.WindowCompat
@@ -37,8 +41,10 @@ import com.example.ui.components.ModeSwitchDialog
 import com.example.ui.components.NoticeOverlay
 import com.example.ui.components.PopupAdOverlay
 import com.example.ui.components.RrWebViewContainer
+import com.example.ui.components.SplashScreenOverlay
 import com.example.ui.theme.RrLiveTvTheme
 import com.example.ui.theme.RrObsidian
+import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
 
@@ -109,6 +115,17 @@ class MainActivity : ComponentActivity() {
 
     setContent {
       val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+      var initialContentReady by remember { mutableStateOf(false) }
+
+      LaunchedEffect(uiState.showSplash) {
+        if (!uiState.showSplash) return@LaunchedEffect
+        val startMs = SystemClock.elapsedRealtime()
+        delay(1850L)
+        while (!initialContentReady && SystemClock.elapsedRealtime() - startMs < 2750L) {
+          delay(60L)
+        }
+        viewModel.dismissSplash()
+      }
 
       LaunchedEffect(uiState.selectedMode, uiState.showModeSelector, isHtmlFullscreen) {
         val isTvDevice =
@@ -172,6 +189,7 @@ class MainActivity : ComponentActivity() {
                   activeWebView = null
                 }
               },
+              onInitialReady = { initialContentReady = true },
             )
           }
 
@@ -187,33 +205,42 @@ class MainActivity : ComponentActivity() {
             )
           }
 
-          uiState.activeNotice?.let { notice ->
-            if (!uiState.isMaintenanceActive) {
-              NoticeOverlay(
-                notice = notice,
-                remainingSec = uiState.noticeRemainingSec,
-                onOpenLink = { url -> openExternalUrl(url) },
-                onDismiss = { viewModel.dismissNotice() },
+          if (!uiState.showSplash) {
+            uiState.activeNotice?.let { notice ->
+              if (!uiState.isMaintenanceActive) {
+                NoticeOverlay(
+                  notice = notice,
+                  remainingSec = uiState.noticeRemainingSec,
+                  onOpenLink = { url -> openExternalUrl(url) },
+                  onDismiss = { viewModel.dismissNotice() },
+                )
+              }
+            }
+
+            uiState.activeAd?.let { ad ->
+              if (!uiState.isMaintenanceActive && uiState.activeNotice == null) {
+                PopupAdOverlay(
+                  ad = ad,
+                  remainingSec = uiState.adRemainingSec,
+                  onOpenLink = { url -> openExternalUrl(url) },
+                  onDismiss = { viewModel.dismissAd() },
+                )
+              }
+            }
+
+            if (uiState.isMaintenanceActive && !uiState.showModeSelector) {
+              MaintenanceOverlay(
+                message = uiState.remoteConfig.maintenance.message,
+                onExitApp = { finish() },
               )
             }
           }
 
-          uiState.activeAd?.let { ad ->
-            if (!uiState.isMaintenanceActive && uiState.activeNotice == null) {
-              PopupAdOverlay(
-                ad = ad,
-                remainingSec = uiState.adRemainingSec,
-                onOpenLink = { url -> openExternalUrl(url) },
-                onDismiss = { viewModel.dismissAd() },
-              )
-            }
-          }
-
-          if (uiState.isMaintenanceActive && !uiState.showModeSelector) {
-            MaintenanceOverlay(
-              message = uiState.remoteConfig.maintenance.message,
-              onExitApp = { finish() },
-            )
+          AnimatedVisibility(
+            visible = uiState.showSplash && !uiState.showModeSelector,
+            exit = fadeOut(animationSpec = tween(durationMillis = 220)),
+          ) {
+            SplashScreenOverlay(isTvMode = currentMode == AppMode.TV)
           }
         }
       }
@@ -251,7 +278,8 @@ class MainActivity : ComponentActivity() {
   override fun dispatchKeyEvent(event: KeyEvent): Boolean {
     val state = viewModel.uiState.value
     val hasComposeModal =
-      state.showModeSelector ||
+      state.showSplash ||
+        state.showModeSelector ||
         state.showModeSwitcherDialog ||
         state.isMaintenanceActive ||
         state.activeNotice != null ||

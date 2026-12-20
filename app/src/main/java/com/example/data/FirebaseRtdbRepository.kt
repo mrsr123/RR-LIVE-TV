@@ -71,6 +71,10 @@ class FirebaseRtdbRepository(
       }
   }
 
+  fun preloadCachedConfig() {
+    loadCachedConfigIfNeeded()
+  }
+
   @Synchronized
   private fun loadCachedConfigIfNeeded() {
     if (cacheLoaded) return

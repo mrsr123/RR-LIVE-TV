@@ -552,7 +552,10 @@ function refresh(manual,notifyOnce,customMsg){
     if(!txt){fetchFail=true;net();if(manual)toast('Could not load playlist');else if(!channels.length){$('cnt').textContent='Retrying...';__rrRetryT=setTimeout(function(){refresh(false,notifyOnce,customMsg)},1500)}return}
     fetchFail=false;net();
     if(txt!==lastTxt||!channels.length){
-      if(!ls('rr_src_text'))ls('rr_cache',txt);
+      if(!ls('rr_src_text')){
+        ls('rr_cache',txt);
+        try{if(window.Android&&Android.saveCachedPlaylist)Android.saveCachedPlaylist(txt)}catch(e){}
+      }
       parse(txt,!booted,!!notifyOnce,customMsg||'প্লেলিস্ট আপডেট হয়েছে');
     }
   });
@@ -616,6 +619,7 @@ function parse(txt,auto,note,noteMsg){
   }
   net();
   if(panel==='chan'){var jj=list.indexOf(cur);fi.chan=jj>-1?jj+CO:CO;setFocus(fi.chan,true)}
+  try{if(window.Android&&Android.notifyReady)Android.notifyReady()}catch(e){}
 }
 
 function killHls(){
@@ -1170,10 +1174,12 @@ function applyUrl(){
   if(v&&!/^https?:\/\//i.test(v))v='https://'+v;
   if(!/^https?:\/\/.+/i.test(v)){toast('Invalid link');return}
   ls('rr_src_url',v);ls('rr_src_text',null);ls('rr_cache',null);lastTxt='';booted=false;
+  try{if(window.Android&&Android.saveCachedPlaylist)Android.saveCachedPlaylist('')}catch(e){}
   closeAll();toast('Your playlist link has been set');refresh(true);
 }
 function resetSrc(){
   ls('rr_src_url',null);ls('rr_src_text',null);ls('rr_cache',null);lastTxt='';booted=false;
+  try{if(window.Android&&Android.saveCachedPlaylist)Android.saveCachedPlaylist('')}catch(e){}
   closeAll();toast('Default playlist restored');refresh(true);
 }
 $('fin').onchange=function(){
@@ -1184,6 +1190,7 @@ $('fin').onchange=function(){
     if(t.indexOf('#EXTINF')<0&&t.indexOf('://')<0){toast('Invalid playlist file');return}
     try{localStorage.setItem('rr_src_text',t)}catch(e){toast('File too large');return}
     ls('rr_src_url',null);ls('rr_cache',null);lastTxt='';
+    try{if(window.Android&&Android.saveCachedPlaylist)Android.saveCachedPlaylist(t)}catch(e){}
     parse(t,true,false);closeAll();toast('Your playlist file has been set');
   };
   r.readAsText(f);
@@ -1357,20 +1364,7 @@ function tvKeyUp(k,keyName,prevent){
 document.addEventListener('keydown',function(e){tvKeyDown(e.keyCode,e.key,function(){e.preventDefault()})});
 document.addEventListener('keyup',function(e){tvKeyUp(e.keyCode,e.key,function(){e.preventDefault()})});
 
-applyRatio();net();probe();
-var c0=ls('rr_src_text')||ls('rr_cache');
-if(!c0&&!ls('rr_src_url')){
-  var mUrl=ls('rr_user_url'),mFile=ls('rr_user_file');
-  if((!mUrl||mUrl==='""'||mUrl==='null')&&(!mFile||mFile==='""'||mFile==='null')){
-    var mTxt=ls('rr_pl_txt');
-    if(okTxt(mTxt))c0=mTxt;
-  }
-}
-if(c0)parse(c0,true,false);else $('cnt').textContent='Loading...';
-refresh();
-setInterval(function(){if(navigator.onLine!==false&&!document.hidden)refresh(false,true)},60000);
-
-var __rrLastCfgSig='';
+var __rrLastCfgSig='',__rrBootedCfg=false;
 window.__rrApplyRemoteConfig=function(cfgOrStr){
   try{
     var cfg=typeof cfgOrStr==='string'?JSON.parse(cfgOrStr||'{}'):(cfgOrStr||{});
@@ -1381,13 +1375,45 @@ window.__rrApplyRemoteConfig=function(cfgOrStr){
     if(sig===__rrLastCfgSig)return;
     var hadSig=!!__rrLastCfgSig;
     __rrLastCfgSig=sig;
-    if(!ls('rr_src_url')&&!ls('rr_src_text')){
-      if(hadSig)ls('rr_cache',null);
+    if(__rrBootedCfg&&!ls('rr_src_url')&&!ls('rr_src_text')){
+      if(hadSig){
+        ls('rr_cache',null);
+        try{if(window.Android&&Android.saveCachedPlaylist)Android.saveCachedPlaylist('')}catch(e){}
+      }
       refresh(false,hadSig,'প্লেলিস্ট আপডেট হয়েছে');
     }
   }catch(e){}
 };
+window.__rrOnNativePlaylistPrefetch=function(){
+  try{
+    if(channels.length||ls('rr_src_url')||ls('rr_src_text'))return;
+    var pt=(window.Android&&Android.getCachedPlaylist)?Android.getCachedPlaylist():'';
+    if(okTxt(pt)){
+      ls('rr_cache',pt);
+      parse(pt,!booted,false);
+    }
+  }catch(e){}
+};
 try{if(window.Android&&Android.getRemoteConfigJson)window.__rrApplyRemoteConfig(Android.getRemoteConfigJson())}catch(e){}
+__rrBootedCfg=true;
+applyRatio();net();setTimeout(probe,4500);
+var nativeCache='';
+try{if(window.Android&&Android.getCachedPlaylist)nativeCache=Android.getCachedPlaylist()||''}catch(e){}
+var c0=ls('rr_src_text')||nativeCache||ls('rr_cache');
+if(!c0&&!ls('rr_src_url')){
+  var rc=getRemoteCfg();
+  if(rc&&(rc.playlistMode==='file'||rc.playlistMode==='text')&&okTxt(rc.directPlaylistText))c0=rc.directPlaylistText;
+}
+if(!c0&&!ls('rr_src_url')){
+  var mUrl=ls('rr_user_url'),mFile=ls('rr_user_file');
+  if((!mUrl||mUrl==='""'||mUrl==='null')&&(!mFile||mFile==='""'||mFile==='null')){
+    var mTxt=ls('rr_pl_txt');
+    if(okTxt(mTxt))c0=mTxt;
+  }
+}
+if(c0)parse(c0,true,false);else $('cnt').textContent='Loading...';
+refresh();
+setInterval(function(){if(navigator.onLine!==false&&!document.hidden)refresh(false,true)},60000);
 
 window.__rrIsTextInputActive=function(){
   var ae=document.activeElement;

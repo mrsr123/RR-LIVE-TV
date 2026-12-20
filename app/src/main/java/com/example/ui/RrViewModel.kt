@@ -8,6 +8,7 @@ import com.example.data.AppMode
 import com.example.data.AppPreferences
 import com.example.data.FirebaseRtdbRepository
 import com.example.data.NoticeConfig
+import com.example.data.PlaylistDiskCache
 import com.example.data.RemoteConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -22,6 +23,7 @@ import kotlinx.coroutines.launch
 data class RrUiState(
   val selectedMode: AppMode? = null,
   val showModeSelector: Boolean = false,
+  val showSplash: Boolean = false,
   val showModeSwitcherDialog: Boolean = false,
   val remoteConfig: RemoteConfig = RemoteConfig(),
   val rawConfigJson: String = "{}",
@@ -42,12 +44,17 @@ class RrViewModel(application: Application) : AndroidViewModel(application) {
   private val prefs = AppPreferences(application)
   private val repository = FirebaseRtdbRepository(prefs)
 
-  private val initialMode = prefs.getAppMode()
+  private val initialMode = prefs.getAppMode()?.also {
+    // SharedPreferences is already in memory from getAppMode(); hydrate config immediately
+    // so the WebView never starts with empty "{}" and double-refreshes the playlist.
+    repository.preloadCachedConfig()
+  }
   private val _uiState =
     MutableStateFlow(
       RrUiState(
         selectedMode = initialMode,
         showModeSelector = initialMode == null,
+        showSplash = initialMode != null,
         remoteConfig = repository.remoteConfig.value,
         rawConfigJson = repository.rawConfigJson.value,
       ),
@@ -61,7 +68,11 @@ class RrViewModel(application: Application) : AndroidViewModel(application) {
 
   init {
     viewModelScope.launch(Dispatchers.IO) {
-      if (initialMode == null) delay(150L)
+      if (initialMode == null) {
+        delay(150L)
+      } else {
+        PlaylistDiskCache.preloadIntoMemory(application, initialMode)
+      }
       repository.startListening()
     }
 
@@ -117,6 +128,12 @@ class RrViewModel(application: Application) : AndroidViewModel(application) {
     if (isForeground) {
       startHeartbeatLoop(mode)
     }
+    evaluatePendingPopups(_uiState.value.remoteConfig)
+  }
+
+  fun dismissSplash() {
+    if (!_uiState.value.showSplash) return
+    _uiState.update { it.copy(showSplash = false) }
     evaluatePendingPopups(_uiState.value.remoteConfig)
   }
 
@@ -182,7 +199,7 @@ class RrViewModel(application: Application) : AndroidViewModel(application) {
 
   private fun evaluatePendingPopups(cfg: RemoteConfig) {
     val state = _uiState.value
-    if (state.showModeSelector || state.selectedMode == null || cfg.maintenance.enabled) return
+    if (state.showSplash || state.showModeSelector || state.selectedMode == null || cfg.maintenance.enabled) return
 
     val notice = cfg.notice
     val noticeId = notice.effectiveId

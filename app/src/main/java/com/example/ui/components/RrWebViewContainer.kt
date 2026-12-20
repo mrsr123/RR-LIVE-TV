@@ -50,6 +50,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.data.AppMode
 import com.example.data.AssetVault
+import com.example.data.PlaylistDiskCache
+import com.example.data.RemoteConfigParser
 import java.io.File
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
@@ -168,6 +170,9 @@ private class RrAndroidBridge(
   private val onFetchTextResult: (String, String?) -> Unit,
   private val onClearCacheRequested: () -> Unit,
   private val onReloadRequested: () -> Unit,
+  private val getCachedPlaylistText: () -> String,
+  private val onSaveCachedPlaylist: (String) -> Unit,
+  private val onReadyNotified: () -> Unit,
 ) {
   @JavascriptInterface
   fun getRemoteConfigJson(): String = getRemoteJson()
@@ -205,6 +210,19 @@ private class RrAndroidBridge(
   @JavascriptInterface
   fun reloadApp() {
     onReloadRequested()
+  }
+
+  @JavascriptInterface
+  fun getCachedPlaylist(): String = getCachedPlaylistText()
+
+  @JavascriptInterface
+  fun saveCachedPlaylist(text: String) {
+    onSaveCachedPlaylist(text)
+  }
+
+  @JavascriptInterface
+  fun notifyReady() {
+    onReadyNotified()
   }
 
   @JavascriptInterface
@@ -257,6 +275,7 @@ fun RrWebViewContainer(
   onExitRequested: () -> Unit,
   onWebViewReady: (WebView) -> Unit,
   onWebViewDisposed: (WebView) -> Unit,
+  onInitialReady: () -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val context = LocalContext.current
@@ -300,6 +319,7 @@ fun RrWebViewContainer(
   val latestFullscreen by rememberUpdatedState(onFullscreenChanged)
   val latestInputActive by rememberUpdatedState(onInputActiveChanged)
   val latestExit by rememberUpdatedState(onExitRequested)
+  val latestInitialReady by rememberUpdatedState(onInitialReady)
 
   var pageLoaded by remember(mode) { mutableStateOf(false) }
   var renderGeneration by remember(mode) { mutableStateOf(0) }
@@ -414,9 +434,9 @@ fun RrWebViewContainer(
     return listOf(top.coerceAtLeast(0), bottom.coerceAtLeast(0), left.coerceAtLeast(0), right.coerceAtLeast(0))
   }
 
-  fun loadProtectedPage(target: WebView) {
+  fun loadProtectedPage(target: WebView, preloadedHtml: String? = null) {
     val baseUrl = AssetVault.baseUrlFor(mode)
-    val rawHtml = AssetVault.loadHtml(context, mode)
+    val rawHtml = preloadedHtml ?: AssetVault.loadHtml(context, mode)
     val htmlToLoad =
       if (mode == AppMode.MOBILE) {
         val ins = resolveInitialInsets()
@@ -493,6 +513,7 @@ fun RrWebViewContainer(
                 runCatching { WebStorage.getInstance().deleteAllData() }
                 thread(isDaemon = true, name = "rr-cache-clear") {
                   CacheHygiene.clearAllCache(context)
+                  PlaylistDiskCache.clearAll(context)
                   tvLogoCache?.clearAll()
                 }
               }
@@ -503,6 +524,9 @@ fun RrWebViewContainer(
                 loadProtectedPage(this)
               }
             },
+            getCachedPlaylistText = { PlaylistDiskCache.getMemory(mode) },
+            onSaveCachedPlaylist = { txt -> PlaylistDiskCache.save(context, mode, txt) },
+            onReadyNotified = { post { latestInitialReady() } },
           )
         addJavascriptInterface(bridge, "Android")
         if (tvPlayer != null) {
@@ -555,6 +579,7 @@ fun RrWebViewContainer(
                 view?.onResume()
                 view?.resumeTimers()
                 view?.requestFocus()
+                latestInitialReady()
               }
             }
 
@@ -610,9 +635,31 @@ fun RrWebViewContainer(
 
         onResume()
         resumeTimers()
-        loadProtectedPage(this)
       }
     }
+
+  LaunchedEffect(webView, mode, renderGeneration) {
+    val html =
+      withContext(Dispatchers.IO) {
+        PlaylistDiskCache.preloadIntoMemory(context, mode)
+        AssetVault.loadHtml(context, mode)
+      }
+    loadProtectedPage(webView, html)
+    if (PlaylistDiskCache.getMemory(mode).isEmpty()) {
+      withContext(Dispatchers.IO) {
+        val cfg = runCatching { RemoteConfigParser.parse(latestJson) }.getOrNull() ?: return@withContext
+        val fetched = PlaylistDiskCache.prefetchIfEmpty(context, mode, cfg)
+        if (!fetched.isNullOrEmpty()) {
+          webView.post {
+            webView.evaluateJavascript(
+              "window.__rrOnNativePlaylistPrefetch && window.__rrOnNativePlaylistPrefetch();",
+              null,
+            )
+          }
+        }
+      }
+    }
+  }
 
   DisposableEffect(webView) {
     onWebViewReady(webView)
