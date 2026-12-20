@@ -10,5 +10,6 @@
 
     <style name="Theme.MyApplication.Splash" parent="Theme.MyApplication">
         <item name="android:windowBackground">@drawable/rr_launch_window</item>
+        <item name="android:windowDisablePreview">false</item>
     </style>
 </resources>

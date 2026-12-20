@@ -3,6 +3,7 @@ package com.example
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.graphics.Color as AndroidColor
+import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -60,7 +61,6 @@ class MainActivity : ComponentActivity() {
 
   override fun onCreate(savedInstanceState: Bundle?) {
     activityCreateMs = SystemClock.elapsedRealtime()
-    setTheme(R.style.Theme_MyApplication)
     super.onCreate(savedInstanceState)
     enableEdgeToEdge(
       statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
@@ -126,8 +126,12 @@ class MainActivity : ComponentActivity() {
       LaunchedEffect(Unit) {
         if (!mountContent) {
           withFrameNanos {}
-          withFrameNanos {}
+          // Only replace the native splash window background after Compose frame 1 is on screen.
+          window.setBackgroundDrawable(ColorDrawable(AndroidColor.rgb(5, 4, 6)))
           mountContent = true
+        } else {
+          withFrameNanos {}
+          window.setBackgroundDrawable(ColorDrawable(AndroidColor.rgb(5, 4, 6)))
         }
       }
 
@@ -135,13 +139,12 @@ class MainActivity : ComponentActivity() {
         if (!uiState.showSplash) return@LaunchedEffect
         val splashShownMs = SystemClock.elapsedRealtime()
         val elapsedSinceTap = splashShownMs - activityCreateMs
-        val targetTotalMs = 1900L
+        val targetTotalMs = 1500L
         val remainingToTarget = (targetTotalMs - elapsedSinceTap).coerceAtLeast(0L)
-        // Ensure at least a brief smooth animation if cold boot already took ~1.5s+.
-        val waitMs = maxOf(remainingToTarget, 650L)
+        val waitMs = maxOf(remainingToTarget, 450L)
         delay(waitMs)
-        while (!initialContentReady && SystemClock.elapsedRealtime() - splashShownMs < 1850L) {
-          delay(60L)
+        while (!initialContentReady && SystemClock.elapsedRealtime() - splashShownMs < 1600L) {
+          delay(50L)
         }
         viewModel.dismissSplash()
       }
@@ -196,6 +199,7 @@ class MainActivity : ComponentActivity() {
             RrWebViewContainer(
               mode = currentMode,
               rawConfigJson = uiState.rawConfigJson,
+              isConfigCacheReady = uiState.isConfigCacheReady,
               isPausedByOverlay = uiState.shouldPausePlayback,
               isFullscreen = isHtmlFullscreen,
               onSwitchMode = { viewModel.openModeSwitcher() },

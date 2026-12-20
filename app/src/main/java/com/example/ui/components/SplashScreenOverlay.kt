@@ -83,11 +83,7 @@ fun SplashScreenOverlay(
     label = "livePulse",
   )
 
-  val bgBrush = remember {
-    Brush.verticalGradient(
-      colors = listOf(Color(0xFF14070D), Color(0xFF070509), RrObsidian),
-    )
-  }
+  val bgColor = remember { Color(0xFF070509) }
   val accentBrush = remember {
     Brush.horizontalGradient(
       colors = listOf(RrCrimson, RrGold, RrAmber),
@@ -99,7 +95,7 @@ fun SplashScreenOverlay(
     modifier =
       modifier
         .fillMaxSize()
-        .background(bgBrush)
+        .background(bgColor)
         .safeDrawingPadding()
         .focusable(false)
         .testTag("splash_screen_overlay"),
@@ -114,7 +110,7 @@ fun SplashScreenOverlay(
     ) {
       if (useWideLayout) {
         Image(
-          painter = painterResource(id = R.drawable.tv_banner),
+          painter = painterResource(id = R.drawable.rr_splash_banner),
           contentDescription = stringResource(R.string.brand_icon_desc),
           contentScale = ContentScale.Crop,
           modifier =
@@ -126,7 +122,7 @@ fun SplashScreenOverlay(
         )
       } else {
         Image(
-          painter = painterResource(id = R.drawable.rr_logo),
+          painter = painterResource(id = R.drawable.rr_splash_logo),
           contentDescription = stringResource(R.string.brand_icon_desc),
           contentScale = ContentScale.Crop,
           modifier =

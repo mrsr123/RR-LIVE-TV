@@ -266,6 +266,7 @@ private class TvMediaBridge(
 fun RrWebViewContainer(
   mode: AppMode,
   rawConfigJson: String,
+  isConfigCacheReady: Boolean = true,
   isPausedByOverlay: Boolean,
   isFullscreen: Boolean,
   onSwitchMode: () -> Unit,
@@ -314,6 +315,7 @@ fun RrWebViewContainer(
   val latestInsetsTuple by rememberUpdatedState(listOf(targetTopDp, targetBottomDp, targetLeftDp, targetRightDp))
 
   val latestJson by rememberUpdatedState(rawConfigJson)
+  val latestConfigCacheReady by rememberUpdatedState(isConfigCacheReady)
   val latestSwitchMode by rememberUpdatedState(onSwitchMode)
   val latestOpenExternal by rememberUpdatedState(onOpenExternalUrl)
   val latestFullscreen by rememberUpdatedState(onFullscreenChanged)
@@ -644,6 +646,11 @@ fun RrWebViewContainer(
         PlaylistDiskCache.preloadIntoMemory(context, mode)
         AssetVault.loadHtml(context, mode)
       }
+    var waited = 0
+    while (!latestConfigCacheReady && waited < 400) {
+      delay(10L)
+      waited += 10
+    }
     loadProtectedPage(webView, html)
     if (PlaylistDiskCache.getMemory(mode).isEmpty()) {
       withContext(Dispatchers.IO) {

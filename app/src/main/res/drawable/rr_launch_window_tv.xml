@@ -1,18 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@color/rr_splash_mid" />
     <item>
-        <shape android:shape="rectangle">
-            <gradient
-                android:angle="270"
-                android:startColor="@color/rr_splash_top"
-                android:centerColor="@color/rr_splash_mid"
-                android:endColor="@color/rr_bg_dark"
-                android:type="linear" />
-        </shape>
+        <bitmap
+            android:gravity="center"
+            android:src="@drawable/rr_splash_banner" />
     </item>
-    <item
-        android:width="260dp"
-        android:height="146dp"
-        android:drawable="@drawable/tv_banner"
-        android:gravity="center" />
 </layer-list>

@@ -24,6 +24,7 @@ data class RrUiState(
   val selectedMode: AppMode? = null,
   val showModeSelector: Boolean = false,
   val showSplash: Boolean = false,
+  val isConfigCacheReady: Boolean = false,
   val showModeSwitcherDialog: Boolean = false,
   val remoteConfig: RemoteConfig = RemoteConfig(),
   val rawConfigJson: String = "{}",
@@ -44,17 +45,14 @@ class RrViewModel(application: Application) : AndroidViewModel(application) {
   private val prefs = AppPreferences(application)
   private val repository = FirebaseRtdbRepository(prefs)
 
-  private val initialMode = prefs.getAppMode()?.also {
-    // SharedPreferences is already in memory from getAppMode(); hydrate config immediately
-    // so the WebView never starts with empty "{}" and double-refreshes the playlist.
-    repository.preloadCachedConfig()
-  }
+  private val initialMode = prefs.getAppMode()
   private val _uiState =
     MutableStateFlow(
       RrUiState(
         selectedMode = initialMode,
         showModeSelector = initialMode == null,
         showSplash = initialMode != null,
+        isConfigCacheReady = initialMode == null,
         remoteConfig = repository.remoteConfig.value,
         rawConfigJson = repository.rawConfigJson.value,
       ),
@@ -71,6 +69,15 @@ class RrViewModel(application: Application) : AndroidViewModel(application) {
       if (initialMode == null) {
         delay(150L)
       } else {
+        // Parse cached config & playlist off the main thread so frame 1 paints instantly on Android 7 TV.
+        repository.preloadCachedConfig()
+        _uiState.update {
+          it.copy(
+            isConfigCacheReady = true,
+            rawConfigJson = repository.rawConfigJson.value,
+            remoteConfig = repository.remoteConfig.value,
+          )
+        }
         PlaylistDiskCache.preloadIntoMemory(application, initialMode)
       }
       repository.startListening()
