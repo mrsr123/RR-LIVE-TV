@@ -323,6 +323,9 @@ class MainActivity : ComponentActivity() {
         }
       }
       if (isTvRemoteKey(event.keyCode)) {
+        if (event.action == KeyEvent.ACTION_DOWN && isTvDigitKey(event.keyCode) && event.repeatCount > 0) {
+          return true
+        }
         val needsUp =
           event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
             event.keyCode == KeyEvent.KEYCODE_ENTER ||
@@ -345,6 +348,10 @@ class MainActivity : ComponentActivity() {
     return super.dispatchKeyEvent(event)
   }
 
+  private fun isTvDigitKey(keyCode: Int): Boolean =
+    keyCode in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 ||
+      keyCode in KeyEvent.KEYCODE_NUMPAD_0..KeyEvent.KEYCODE_NUMPAD_9
+
   private fun isTvRemoteKey(keyCode: Int): Boolean =
     when (keyCode) {
       KeyEvent.KEYCODE_DPAD_UP,
@@ -359,8 +366,9 @@ class MainActivity : ComponentActivity() {
       KeyEvent.KEYCODE_CHANNEL_DOWN,
       KeyEvent.KEYCODE_INFO,
       KeyEvent.KEYCODE_PROG_RED,
+      KeyEvent.KEYCODE_DEL,
       -> true
-      else -> false
+      else -> isTvDigitKey(keyCode)
     }
 
   private fun handleDoubleBackExit() {

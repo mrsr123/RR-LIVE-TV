@@ -6,6 +6,7 @@ import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -58,6 +59,8 @@ class TvNativePlayer(
   private var released = false
   private var pausedByLifecycle = false
   private var active = false
+  private var bufferingSinceMs = 0L
+  private var lastLiveSnapMs = 0L
 
   private val isLowRam: Boolean = run {
     val am = context.applicationContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
@@ -186,13 +189,26 @@ class TvNativePlayer(
       override fun onPlaybackStateChanged(playbackState: Int) {
         if (released || currentToken == 0) return
         when (playbackState) {
-          Player.STATE_BUFFERING -> onStateChanged(currentToken, "buffering")
-          Player.STATE_READY ->
+          Player.STATE_BUFFERING -> {
+            if (renderedFirstFrameForCurrent && bufferingSinceMs == 0L) {
+              bufferingSinceMs = SystemClock.elapsedRealtime()
+            }
+            onStateChanged(currentToken, "buffering")
+          }
+          Player.STATE_READY -> {
+            val stallMs = consumeBufferingDurationMs()
+            if (maybeSnapToLiveEdge(stallMs)) {
+              return
+            }
             if (exoPlayer.playWhenReady && (renderedFirstFrameForCurrent || isAudioOnlyReady())) {
               onStateChanged(currentToken, "playing")
             }
-          Player.STATE_ENDED -> onStateChanged(currentToken, "ended")
-          Player.STATE_IDLE -> Unit
+          }
+          Player.STATE_ENDED -> {
+            bufferingSinceMs = 0L
+            onStateChanged(currentToken, "ended")
+          }
+          Player.STATE_IDLE -> bufferingSinceMs = 0L
         }
       }
 
@@ -206,6 +222,10 @@ class TvNativePlayer(
       override fun onIsPlayingChanged(isPlaying: Boolean) {
         if (released || currentToken == 0) return
         if (isPlaying && (renderedFirstFrameForCurrent || isAudioOnlyReady())) {
+          val stallMs = consumeBufferingDurationMs()
+          if (maybeSnapToLiveEdge(stallMs)) {
+            return
+          }
           onStateChanged(currentToken, "playing")
         }
       }
@@ -247,6 +267,8 @@ class TvNativePlayer(
       currentUrl = url.trim()
       triedHlsFallback = false
       renderedFirstFrameForCurrent = false
+      bufferingSinceMs = 0L
+      lastLiveSnapMs = 0L
       active = currentUrl.isNotEmpty()
       exoPlayer.stop()
       exoPlayer.clearMediaItems()
@@ -265,6 +287,8 @@ class TvNativePlayer(
       active = false
       currentToken = 0
       renderedFirstFrameForCurrent = false
+      bufferingSinceMs = 0L
+      lastLiveSnapMs = 0L
       exoPlayer.playWhenReady = false
       exoPlayer.stop()
       exoPlayer.clearMediaItems()
@@ -333,6 +357,27 @@ class TvNativePlayer(
     }
     exoPlayer.prepare()
     exoPlayer.playWhenReady = !pausedByLifecycle
+  }
+
+  private fun consumeBufferingDurationMs(): Long {
+    val start = bufferingSinceMs
+    if (start <= 0L) return 0L
+    bufferingSinceMs = 0L
+    return (SystemClock.elapsedRealtime() - start).coerceAtLeast(0L)
+  }
+
+  // If a live stream froze and recovered behind the broadcast edge, jump straight to live.
+  private fun maybeSnapToLiveEdge(stallMs: Long): Boolean {
+    if (stallMs < 2_500L || !exoPlayer.isCurrentMediaItemLive) return false
+    val now = SystemClock.elapsedRealtime()
+    if (now - lastLiveSnapMs < 10_000L) return false
+    val liveOffset = exoPlayer.currentLiveOffset
+    if (liveOffset == C.TIME_UNSET || liveOffset <= 4_500L) return false
+    lastLiveSnapMs = now
+    return runCatching {
+      exoPlayer.seekToDefaultPosition()
+      true
+    }.getOrDefault(false)
   }
 
   private fun isAudioOnlyReady(): Boolean {

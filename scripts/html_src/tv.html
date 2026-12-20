@@ -167,6 +167,26 @@ video::-webkit-media-controls-overlay-play-button,video::-webkit-media-controls-
 .b-red{background:linear-gradient(90deg,#991b1b,#7f1d1d);border-color:#ef4444;color:#fff}
 .b-blue{background:#141824;border-color:rgba(250,204,21,.5);color:#fde047}
 #si{font-size:13.5px;color:#fde047;opacity:.95;margin-top:10px;text-align:center;font-weight:800}
+/* === REMOTE NUMBER PAD (LIGHTWEIGHT, NO BLUR, ANDROID 7 TV SMOOTH) === */
+#numpad{
+  position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);
+  z-index:70;display:none;flex-direction:column;align-items:center;
+  min-width:clamp(210px,28vw,300px);max-width:80vw;
+  padding:18px 26px 16px;border-radius:20px;
+  background:linear-gradient(165deg,#0d1322 0%,#060912 65%,#1c0c10 100%);
+  border:2.5px solid #facc15;pointer-events:none;text-align:center
+}
+#numpad.on{display:flex}
+#np-lbl{font-size:12px;font-weight:900;letter-spacing:2.4px;color:#fde047;opacity:.92}
+#np-val{font-size:clamp(48px,7.5vw,76px);font-weight:900;line-height:1.06;letter-spacing:5px;color:#facc15;margin:6px 0 8px;font-variant-numeric:tabular-nums}
+#np-ch{display:flex;align-items:center;justify-content:center;gap:9px;min-height:34px;max-width:100%}
+#np-lg{height:30px;min-width:30px;max-width:62px;border-radius:8px;background:#fff;padding:2px 4px;display:none;align-items:center;justify-content:center;flex-shrink:0;overflow:hidden}
+#np-lg.on{display:flex}
+#np-lg img{width:100%;height:100%;object-fit:contain;display:block}
+#np-nm{font-size:16px;font-weight:800;color:#ffffff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:240px}
+#np-nm.bad{color:#fca5a5}
+#np-track{width:100%;height:4px;border-radius:99px;background:rgba(255,255,255,.16);margin-top:12px;overflow:hidden}
+#np-bar{width:100%;height:100%;border-radius:99px;background:linear-gradient(90deg,#fef08a,#facc15,#ef4444);transform-origin:left center;transform:scaleX(1)}
 </style></head><body>
 <div id="vc"><video id="v" poster="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" playsinline webkit-playsinline x5-playsinline preload="auto"></video><canvas id="frz"></canvas></div>
 <div id="ts"></div>
@@ -186,6 +206,12 @@ video::-webkit-media-controls-overlay-play-button,video::-webkit-media-controls-
 <div id="toast"></div>
 <div id="movenote">Move Mode: Use Up/Down to move, press OK to save</div>
 <div id="ratioBadge">16:9</div>
+<div id="numpad" aria-hidden="true">
+  <div id="np-lbl">CHANNEL</div>
+  <div id="np-val"></div>
+  <div id="np-ch"><div id="np-lg"></div><div id="np-nm"></div></div>
+  <div id="np-track"><div id="np-bar"></div></div>
+</div>
 <div id="cs" class="sb">
   <div class="hd">
     <div class="hr"><span class="ttl" id="ct">RR LIVE TV</span><span class="bdg" id="cnt">0 CH</span><div class="gbtn" id="setbtn" title="Settings"></div></div>
@@ -256,6 +282,7 @@ var userAct=!!(navigator.userActivation&&navigator.userActivation.hasBeenActive)
 var video=$('v'),frz=$('frz'),chEl=$('cl'),catEl=$('kl'),q=$('q'),ratioBadge=$('ratioBadge'),uin=$('uin');
 var P={chan:$('cs'),cat:$('ks'),set:$('ss')};
 var tt,ratioT,swT=0,lp,drag=null,dragKind='',swallow=false,sx=0,sy=0,okTimer,okHeld=false,okAt=0,okLong=false,ignoreUp=false,lastOk=0,okT=null,rt=null,lastTv=null,zapTimer=null,scRaf=null;
+var npBuf='',npT=null,npEl=null,npValEl=null,npNmEl=null,npLgEl=null,npBarEl=null,nativeBuf=false;
 var rendered=0,lgH=42,tlH=46;
 var nativeTv=!!(window.AndroidTvPlayer&&AndroidTvPlayer.playStream);
 if(nativeTv)document.documentElement.classList.add('native-tv');
@@ -618,7 +645,7 @@ function parse(txt,auto,note,noteMsg){
     if(note)toast(noteMsg||'প্লেলিস্ট আপডেট হয়েছে');
   }
   net();
-  if(panel==='chan'){var jj=list.indexOf(cur);fi.chan=jj>-1?jj+CO:CO;setFocus(fi.chan,true)}
+  if(panel==='chan'&&fi.chan>=getItemCount()){var jj=list.indexOf(cur);fi.chan=jj>-1?jj+CO:CO;setFocus(fi.chan,true)}
   try{if(window.Android&&Android.notifyReady)Android.notifyReady()}catch(e){}
 }
 
@@ -688,6 +715,14 @@ function playZap(i){
 }
 
 /* === FAST ZAPPING + NATIVE MEDIA3 TV PLAYER (WITH BROWSER HLS FALLBACK) === */
+function snapLiveHls(h){
+  if(!h)return;
+  try{
+    var ls=h.liveSyncPosition;
+    if(typeof ls==='number'&&isFinite(ls)&&ls>0&&Math.abs(video.currentTime-ls)>3.5)video.currentTime=ls;
+    h.startLoad(-1);
+  }catch(e){}
+}
 var hlsSoftErr=0;
 function mkHls(){
   var h=new Hls({
@@ -704,7 +739,7 @@ function mkHls(){
   h.on(Hls.Events.ERROR,function(e,d){
     if(h!==hls||!d.fatal)return;
     if(d.type===Hls.ErrorTypes.NETWORK_ERROR){
-      if(hlsSoftErr<3){hlsSoftErr++;try{h.startLoad();return}catch(err){}}
+      if(hlsSoftErr<3){hlsSoftErr++;snapLiveHls(h);return}
       reconnect();
     }else if(d.type===Hls.ErrorTypes.MEDIA_ERROR){
       if(hlsSoftErr<3){hlsSoftErr++;try{h.recoverMediaError();return}catch(err){}}
@@ -719,14 +754,17 @@ var rcAttempt=0,rcResetT=null;
 window.__rrNativeState=function(tk,st){
   if(window.__rrMaintActive||tk!==streamToken)return;
   if(st==='buffering'){
+    nativeBuf=true;
     clearTimeout(rcResetT);rcResetT=null;
     showLoad(true,playing);armTimers();
   }else if(st==='playing'){
+    nativeBuf=false;
     playing=true;lastProg=Date.now();clearTimers();showLoad(false);unfreeze();
     if(!nameShown&&cur){nameShown=true;showChCard(cur,3000);showRatioFor5s()}
     stall=0;
     if(!rcResetT)rcResetT=setTimeout(function(){rcAttempt=0;rcResetT=null},4000);
   }else if(st==='ended'||st==='error'){
+    nativeBuf=false;
     clearTimeout(rcResetT);rcResetT=null;
     if(cur&&!zapTimer)reconnect();
   }
@@ -740,7 +778,7 @@ function start(ch,rc){
   cur=ch;ls('rr_last',ch.url);ls('rr_lastk',ch._k);
   if(!rc){nameShown=false;rcAttempt=0;clearTimeout(rcResetT);rcResetT=null}
   if(rc){if(playing)keep=nativeTv?false:freeze();else if(frozen)keep=!nativeTv}
-  playing=false;stall=0;lastT=-1;ur=0;aBase=-1;aAt=0;if(!rc)aFix=0;
+  playing=false;nativeBuf=true;stall=0;lastT=-1;ur=0;aBase=-1;aAt=0;if(!rc)aFix=0;
   if(keep){frozen=true;showLoad(true,true)}
   else{unfreeze();showLoad(true,false);if(!nativeTv)video.style.visibility='hidden'}
   if(!rc)clearTimers();
@@ -838,12 +876,12 @@ function audioCheck(){
 }
 setInterval(function(){
   if(window.__rrMaintActive||!playing||document.hidden||zapTimer)return;
-  if(nativeTv){lastProg=Date.now();return;}
+  if(nativeTv){if(!nativeBuf)lastProg=Date.now();return;}
   if(video.paused){video.play().catch(function(){video.muted=true;mutedLock=true;video.play().catch(function(){})});return}
   if(userAct&&(video.muted||video.volume===0)&&ur<6){ur++;unmute(streamToken)}
   audioCheck();
   var t=video.currentTime;
-  if(t===lastT){stall++;if(stall===4&&hls){try{hls.startLoad()}catch(e){}}else if(stall>=8){stall=0;reconnect()}}else{stall=0;lastT=t;lastProg=Date.now()}
+  if(t===lastT){stall++;if(stall===3&&hls)snapLiveHls(hls);else if(stall>=6){stall=0;reconnect()}}else{stall=0;lastT=t;lastProg=Date.now()}
 },1000);
 
 var netDown=false,probing=false,pFail=0,resumeAt=Date.now(),lastProg=0,PU=['https://www.google.com/favicon.ico','https://www.cloudflare.com/favicon.ico','https://www.gstatic.com/favicon.ico'];
@@ -1290,11 +1328,83 @@ function onOk(){
   else e.click();
 }
 
+/* === REMOTE NUMBER PAD (3s AUTO-SWITCH, SMOOTH ES5) === */
+function npRefs(){
+  if(!npEl){
+    npEl=$('numpad');npValEl=$('np-val');npNmEl=$('np-nm');npLgEl=$('np-lg');npBarEl=$('np-bar');
+  }
+}
+function closeNumPad(){
+  clearTimeout(npT);npT=null;npBuf='';
+  if(npEl)npEl.classList.remove('on');
+}
+function renderNumPad(){
+  npRefs();
+  npValEl.textContent=npBuf;
+  var n=parseInt(npBuf,10),ch=(n>=1&&n<=list.length)?list[n-1]:null;
+  if(ch){
+    npNmEl.className='';
+    npNmEl.textContent=ch.name;
+    if(ch.logo){
+      npLgEl.innerHTML='';
+      var im=document.createElement('img');
+      im.decoding='async';im.referrerPolicy='no-referrer';im.src=ch.logo;
+      im.onerror=function(){if(im.parentNode===npLgEl)npLgEl.classList.remove('on')};
+      npLgEl.appendChild(im);
+      npLgEl.classList.add('on');
+    }else{
+      npLgEl.classList.remove('on');
+      npLgEl.innerHTML='';
+    }
+  }else{
+    npLgEl.classList.remove('on');
+    npLgEl.innerHTML='';
+    npNmEl.className='bad';
+    npNmEl.textContent=list.length?('Available: 1 - '+list.length):'No channels';
+  }
+  npEl.classList.add('on');
+  npBarEl.style.transition='none';
+  npBarEl.style.transform='scaleX(1)';
+  void npBarEl.offsetWidth;
+  npBarEl.style.transition='transform 3s linear';
+  npBarEl.style.transform='scaleX(0)';
+}
+function commitNumPad(){
+  var raw=npBuf;
+  closeNumPad();
+  var n=parseInt(raw,10);
+  if(!n||isNaN(n))return;
+  if(n>=1&&n<=list.length){
+    if(panel)closeAll();
+    play(n-1);
+  }else{
+    noteToast('Channel #'+n+' not found',list.length?('Available: 1 - '+list.length):'No channels loaded',2600,'n-red',WARN);
+  }
+}
+function pushNumDigit(d){
+  if(window.__rrMaintActive||moving||panel==='set'||!list.length)return;
+  if(!npBuf&&d==='0')return;
+  if(npBuf.length>=4)return;
+  npBuf+=d;
+  renderNumPad();
+  clearTimeout(npT);
+  npT=setTimeout(commitNumPad,3000);
+}
+function popNumDigit(){
+  if(!npBuf)return;
+  npBuf=npBuf.slice(0,-1);
+  if(!npBuf){closeNumPad();return}
+  renderNumPad();
+  clearTimeout(npT);
+  npT=setTimeout(commitNumPad,3000);
+}
+
 function tvKeyDown(k,keyName,prevent){
   var ae=document.activeElement,typing=ae&&(ae===q||ae===uin)&&!ae.readOnly;
   var up=k===38||k===19||k===166,dn=k===40||k===20||k===167,lf=k===37||k===21,rg=k===39||k===22;
   if(keyName==='Escape'||keyName==='GoBack'||k===27||k===4||k===10009){
     if(window.Android)return;
+    if(npBuf){if(prevent)prevent();closeNumPad();return}
     if(typing){if(prevent)prevent();lock();return}
     if(moving){if(prevent)prevent();endMove(false);return}
     if(panel){if(prevent)prevent();closeAll()}
@@ -1310,6 +1420,29 @@ function tvKeyDown(k,keyName,prevent){
       setFocus(fi[panel]);
     }
     return;
+  }
+  var digit='';
+  if(typeof keyName==='string'&&keyName.length===1&&keyName>='0'&&keyName<='9')digit=keyName;
+  else if(k>=48&&k<=57)digit=String(k-48);
+  else if(k>=96&&k<=105)digit=String(k-96);
+  if(digit){
+    if(prevent)prevent();
+    pushNumDigit(digit);
+    return;
+  }
+  if(npBuf&&(keyName==='Backspace'||k===8||k===67)){
+    if(prevent)prevent();
+    popNumDigit();
+    return;
+  }
+  if(npBuf&&(keyName==='Enter'||k===13||k===23||k===66||k===160)){
+    if(prevent)prevent();
+    ignoreUp=true;
+    commitNumPad();
+    return;
+  }
+  if(npBuf&&(up||dn||lf||rg)){
+    closeNumPad();
   }
   if(keyName==='Enter'||k===13||k===23||k===66||k===160){
     if(prevent)prevent();var now=Date.now();
@@ -1432,6 +1565,7 @@ window.__rrIsTextInputActive=function(){
   return !!(ae&&(ae===q||ae===uin)&&!ae.readOnly);
 };
 window.__rrHandleBack=function(){
+  if(npBuf){closeNumPad();return true}
   var ae=document.activeElement;
   if(ae&&(ae===q||ae===uin)&&!ae.readOnly){lock();return true}
   if(moving){endMove(false);return true}
@@ -1443,11 +1577,12 @@ window.__rrSetOverlayPaused=function(paused){
     if(paused){
       window.__rrMaintActive=true;
       window.__rrMaintPaused=true;
+      closeNumPad();
       clearTimeout(zapTimer);zapTimer=null;
       streamToken++;
       clearTimeout(rt);rt=null;
       clearTimers();showLoad(false);unfreeze();
-      playing=false;
+      playing=false;nativeBuf=false;
       if(nativeTv)try{AndroidTvPlayer.stopStream()}catch(e){}
       if(video){
         video.muted=true;
@@ -1467,7 +1602,10 @@ window.__rrSetOverlayPaused=function(paused){
 };
 window.__rrOnTvKey=function(type,keyCode){
   var keyName='';
-  if(keyCode===19||keyCode===38||keyCode===166){keyCode=19;keyName='ArrowUp'}
+  if(keyCode>=7&&keyCode<=16){keyName=String(keyCode-7);keyCode=48+(keyCode-7)}
+  else if(keyCode>=144&&keyCode<=153){keyName=String(keyCode-144);keyCode=48+(keyCode-144)}
+  else if(keyCode===67){keyCode=8;keyName='Backspace'}
+  else if(keyCode===19||keyCode===38||keyCode===166){keyCode=19;keyName='ArrowUp'}
   else if(keyCode===20||keyCode===40||keyCode===167){keyCode=20;keyName='ArrowDown'}
   else if(keyCode===21||keyCode===37){keyCode=21;keyName='ArrowLeft'}
   else if(keyCode===22||keyCode===39){keyCode=22;keyName='ArrowRight'}

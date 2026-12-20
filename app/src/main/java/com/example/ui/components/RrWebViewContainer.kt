@@ -23,8 +23,10 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -284,7 +286,7 @@ fun RrWebViewContainer(
   val hostView = LocalView.current
   val isPortraitViewport =
     LocalConfiguration.current.orientation != Configuration.ORIENTATION_LANDSCAPE
-  val safeInsets = WindowInsets.safeDrawing
+  val safeInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout)
 
   val rawTopDp = with(density) { safeInsets.getTop(this).toDp().value.roundToInt() }
   val rawBottomDp = with(density) { safeInsets.getBottom(this).toDp().value.roundToInt() }
