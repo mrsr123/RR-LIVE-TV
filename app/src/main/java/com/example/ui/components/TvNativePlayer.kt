@@ -7,6 +7,9 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -61,6 +64,8 @@ class TvNativePlayer(
   private var active = false
   private var bufferingSinceMs = 0L
   private var lastLiveSnapMs = 0L
+  private var revealRunnable: Runnable? = null
+  private var resumeFallbackRunnable: Runnable? = null
 
   private val isLowRam: Boolean = run {
     val am = context.applicationContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
@@ -184,10 +189,40 @@ class TvNativePlayer(
       player = exoPlayer
     }
 
+  // Opaque native black shutter directly above PlayerView's SurfaceView prevents old-channel
+  // frame flashes on Android 7-15 TV hardware overlay planes during channel switches.
+  private val shutterView: View =
+    View(context).apply {
+      setBackgroundColor(AndroidColor.BLACK)
+      isClickable = false
+      isFocusable = false
+      visibility = View.VISIBLE
+    }
+
+  val containerView: FrameLayout =
+    FrameLayout(context).apply {
+      setBackgroundColor(AndroidColor.BLACK)
+      addView(
+        playerView,
+        FrameLayout.LayoutParams(
+          ViewGroup.LayoutParams.MATCH_PARENT,
+          ViewGroup.LayoutParams.MATCH_PARENT,
+        ),
+      )
+      addView(
+        shutterView,
+        FrameLayout.LayoutParams(
+          ViewGroup.LayoutParams.MATCH_PARENT,
+          ViewGroup.LayoutParams.MATCH_PARENT,
+        ),
+      )
+    }
+
   private val listener =
     object : Player.Listener {
       override fun onPlaybackStateChanged(playbackState: Int) {
         if (released || currentToken == 0) return
+        if (playbackState != Player.STATE_IDLE && !isCurrentMediaItemMatching()) return
         when (playbackState) {
           Player.STATE_BUFFERING -> {
             if (renderedFirstFrameForCurrent && bufferingSinceMs == 0L) {
@@ -200,7 +235,7 @@ class TvNativePlayer(
             if (maybeSnapToLiveEdge(stallMs)) {
               return
             }
-            if (exoPlayer.playWhenReady && (renderedFirstFrameForCurrent || isAudioOnlyReady())) {
+            if (exoPlayer.playWhenReady && ((renderedFirstFrameForCurrent && shutterView.visibility != View.VISIBLE) || isAudioOnlyReady())) {
               onStateChanged(currentToken, "playing")
             }
           }
@@ -213,15 +248,15 @@ class TvNativePlayer(
       }
 
       override fun onTracksChanged(tracks: Tracks) {
-        if (released || currentToken == 0) return
+        if (released || currentToken == 0 || !isCurrentMediaItemMatching()) return
         if (exoPlayer.playWhenReady && isAudioOnlyReady()) {
           onStateChanged(currentToken, "playing")
         }
       }
 
       override fun onIsPlayingChanged(isPlaying: Boolean) {
-        if (released || currentToken == 0) return
-        if (isPlaying && (renderedFirstFrameForCurrent || isAudioOnlyReady())) {
+        if (released || currentToken == 0 || !isCurrentMediaItemMatching()) return
+        if (isPlaying && ((renderedFirstFrameForCurrent && shutterView.visibility != View.VISIBLE) || isAudioOnlyReady())) {
           val stallMs = consumeBufferingDurationMs()
           if (maybeSnapToLiveEdge(stallMs)) {
             return
@@ -231,16 +266,17 @@ class TvNativePlayer(
       }
 
       override fun onRenderedFirstFrame() {
-        if (released || currentToken == 0) return
+        if (released || currentToken == 0 || !isCurrentMediaItemMatching()) return
+        if (exoPlayer.playbackState == Player.STATE_IDLE) return
         renderedFirstFrameForCurrent = true
-        if (exoPlayer.playWhenReady) {
-          onStateChanged(currentToken, "playing")
-        }
+        scheduleReveal(currentToken)
       }
 
       override fun onPlayerError(error: PlaybackException) {
-        if (released || currentToken == 0) return
+        if (released || currentToken == 0 || !isCurrentMediaItemMatching()) return
         if (isBehindLiveWindow(error)) {
+          cancelPendingReveals()
+          setShutterVisible(true)
           renderedFirstFrameForCurrent = false
           exoPlayer.seekToDefaultPosition()
           exoPlayer.prepare()
@@ -248,10 +284,15 @@ class TvNativePlayer(
           return
         }
         if (!triedHlsFallback && currentUrl.isNotBlank() && shouldFallbackToHls(error)) {
+          cancelPendingReveals()
+          setShutterVisible(true)
           triedHlsFallback = true
-          prepareUrl(currentUrl, forceHls = true)
+          prepareUrl(currentUrl, forceHls = true, token = currentToken)
           return
         }
+        cancelPendingReveals()
+        setShutterVisible(true)
+        renderedFirstFrameForCurrent = false
         onStateChanged(currentToken, "error")
       }
     }
@@ -263,35 +304,48 @@ class TvNativePlayer(
   fun playStream(url: String, token: Int) {
     runOnMain {
       if (released) return@runOnMain
-      currentToken = token
-      currentUrl = url.trim()
-      triedHlsFallback = false
+      cancelPendingReveals()
+      setShutterVisible(true)
       renderedFirstFrameForCurrent = false
       bufferingSinceMs = 0L
       lastLiveSnapMs = 0L
+      // Detach token before tearing down previous channel so leftover callbacks are ignored.
+      currentToken = 0
+      exoPlayer.playWhenReady = false
+      if (exoPlayer.mediaItemCount > 0 || exoPlayer.playbackState != Player.STATE_IDLE) {
+        exoPlayer.stop()
+        exoPlayer.clearMediaItems()
+      }
+      currentToken = token
+      currentUrl = url.trim()
+      triedHlsFallback = false
       active = currentUrl.isNotEmpty()
-      exoPlayer.stop()
-      exoPlayer.clearMediaItems()
       if (!active) {
+        currentToken = 0
         return@runOnMain
       }
       val looksHls = looksLikeHls(currentUrl)
       if (looksHls) triedHlsFallback = true
-      prepareUrl(currentUrl, forceHls = looksHls)
+      prepareUrl(currentUrl, forceHls = looksHls, token = token)
     }
   }
 
   fun stopStream() {
     runOnMain {
       if (released) return@runOnMain
+      cancelPendingReveals()
+      setShutterVisible(true)
+      val hadWork = active || exoPlayer.mediaItemCount > 0 || exoPlayer.playbackState != Player.STATE_IDLE
       active = false
       currentToken = 0
       renderedFirstFrameForCurrent = false
       bufferingSinceMs = 0L
       lastLiveSnapMs = 0L
       exoPlayer.playWhenReady = false
-      exoPlayer.stop()
-      exoPlayer.clearMediaItems()
+      if (hadWork) {
+        exoPlayer.stop()
+        exoPlayer.clearMediaItems()
+      }
     }
   }
 
@@ -300,8 +354,13 @@ class TvNativePlayer(
       if (released) return@runOnMain
       pausedByLifecycle = paused
       if (paused) {
+        cancelPendingReveals()
+        setShutterVisible(true)
         exoPlayer.pause()
       } else if (active && currentUrl.isNotEmpty()) {
+        cancelPendingReveals()
+        setShutterVisible(true)
+        renderedFirstFrameForCurrent = false
         if (exoPlayer.playbackState == Player.STATE_IDLE || exoPlayer.playbackState == Player.STATE_ENDED) {
           exoPlayer.prepare()
         } else {
@@ -311,6 +370,7 @@ class TvNativePlayer(
               exoPlayer.seekToDefaultPosition()
             }
           }
+          scheduleResumeFallbackReveal(currentToken)
         }
         exoPlayer.play()
       }
@@ -322,6 +382,8 @@ class TvNativePlayer(
       if (released) return@runOnMain
       released = true
       active = false
+      cancelPendingReveals()
+      setShutterVisible(true)
       runCatching { exoPlayer.removeListener(listener) }
       runCatching { playerView.player = null }
       runCatching { exoPlayer.stop() }
@@ -330,6 +392,57 @@ class TvNativePlayer(
       runCatching { streamClient.dispatcher.executorService.shutdown() }
       runCatching { streamClient.connectionPool.evictAll() }
     }
+  }
+
+  private fun setShutterVisible(visible: Boolean) {
+    shutterView.visibility = if (visible) View.VISIBLE else View.GONE
+  }
+
+  private fun cancelPendingReveals() {
+    revealRunnable?.let { mainHandler.removeCallbacks(it) }
+    revealRunnable = null
+    resumeFallbackRunnable?.let { mainHandler.removeCallbacks(it) }
+    resumeFallbackRunnable = null
+  }
+
+  private fun isCurrentMediaItemMatching(): Boolean =
+    currentToken != 0 && exoPlayer.currentMediaItem?.mediaId == currentToken.toString()
+
+  private fun scheduleReveal(expectedToken: Int) {
+    revealRunnable?.let { mainHandler.removeCallbacks(it) }
+    resumeFallbackRunnable?.let { mainHandler.removeCallbacks(it) }
+    resumeFallbackRunnable = null
+    val r = Runnable {
+      revealRunnable = null
+      if (released || currentToken != expectedToken || !renderedFirstFrameForCurrent || !isCurrentMediaItemMatching()) {
+        return@Runnable
+      }
+      setShutterVisible(false)
+      if (exoPlayer.playWhenReady) {
+        onStateChanged(expectedToken, "playing")
+      }
+    }
+    revealRunnable = r
+    // Wait briefly so the new frame is committed to the hardware plane before uncovering it.
+    mainHandler.postDelayed(r, 48L)
+  }
+
+  private fun scheduleResumeFallbackReveal(expectedToken: Int) {
+    resumeFallbackRunnable?.let { mainHandler.removeCallbacks(it) }
+    if (expectedToken == 0) return
+    val r = Runnable {
+      resumeFallbackRunnable = null
+      if (released || currentToken != expectedToken || pausedByLifecycle || !isCurrentMediaItemMatching()) {
+        return@Runnable
+      }
+      if (exoPlayer.playbackState == Player.STATE_READY && exoPlayer.playWhenReady) {
+        renderedFirstFrameForCurrent = true
+        setShutterVisible(false)
+        onStateChanged(expectedToken, "playing")
+      }
+    }
+    resumeFallbackRunnable = r
+    mainHandler.postDelayed(r, 1_200L)
   }
 
   private fun looksLikeHls(url: String): Boolean {
@@ -341,10 +454,11 @@ class TvNativePlayer(
       l.contains("/hls/")
   }
 
-  private fun prepareUrl(url: String, forceHls: Boolean) {
+  private fun prepareUrl(url: String, forceHls: Boolean, token: Int) {
     renderedFirstFrameForCurrent = false
     val builder =
       MediaItem.Builder()
+        .setMediaId(token.toString())
         .setUri(Uri.parse(url))
         .setLiveConfiguration(liveConfig)
     if (forceHls) {
@@ -452,11 +566,13 @@ fun TvNativeVideoSurface(
 
     AndroidView(
       factory = {
-        tvPlayer.playerView.apply { this.resizeMode = resizeMode }
+        tvPlayer.playerView.resizeMode = resizeMode
+        (tvPlayer.containerView.parent as? ViewGroup)?.removeView(tvPlayer.containerView)
+        tvPlayer.containerView
       },
-      update = { view ->
-        if (view.resizeMode != resizeMode) {
-          view.resizeMode = resizeMode
+      update = {
+        if (tvPlayer.playerView.resizeMode != resizeMode) {
+          tvPlayer.playerView.resizeMode = resizeMode
         }
       },
       modifier = viewModifier,

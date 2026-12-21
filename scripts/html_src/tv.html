@@ -708,7 +708,7 @@ function armTimers(){
   if(!sigT)sigT=setTimeout(function(){if(!frozen&&!document.hidden){$('nsn').textContent=nextName();$('nosig').classList.add('on')}},10000);
   if(!skipT)skipT=setTimeout(function(){
     skipT=null;
-    if(navigator.onLine===false||document.hidden){armTimers();return}
+    if(window.__rrMaintActive||navigator.onLine===false||document.hidden){armTimers();return}
     clearTimers();play(idx+1);
   },24000);
 }
@@ -747,6 +747,7 @@ function unfreeze(){frozen=false;frz.style.display='none'}
 function play(i){
   if(!list.length)return;
   clearTimeout(zapTimer);zapTimer=null;
+  clearTimeout(rt);rt=null;
   if(i<0)i=list.length-1;if(i>=list.length)i=0;
   idx=i;
   $('toast').classList.remove('show');ratioBadge.classList.remove('show');
@@ -754,14 +755,20 @@ function play(i){
 }
 function playZap(i){
   if(!list.length)return;
+  clearTimeout(zapTimer);zapTimer=null;
+  clearTimeout(rt);rt=null;
   if(i<0)i=list.length-1;if(i>=list.length)i=0;
   idx=i;
   var ch=list[i];
   cur=ch;ls('rr_last',ch.url);ls('rr_lastk',ch._k);
+  streamToken++;
+  playing=false;nativeBuf=true;
+  clearTimers();unfreeze();showLoad(true,false);
+  if(nativeTv){try{AndroidTvPlayer.stopStream()}catch(e){}}
+  else{video.style.visibility='hidden';killHls();}
   markActive();
   ratioBadge.classList.remove('show');
   showChCard(ch,3000);
-  clearTimeout(zapTimer);
   zapTimer=setTimeout(function(){zapTimer=null;start(ch,false)},110);
 }
 
@@ -940,7 +947,7 @@ function net(){
   var grace=Date.now()-resumeAt<8000,prog=Date.now()-lastProg<7000;
   var off=!grace&&!prog&&(navigator.onLine===false||netDown||(!channels.length&&fetchFail));
   $('offl').classList[off?'add':'remove']('on');
-  if(off){clearTimers();showLoad(false);$('toast').classList.remove('show');ratioBadge.classList.remove('show');if(nativeTv)try{AndroidTvPlayer.stopStream()}catch(e){}}
+  if(off){clearTimers();showLoad(false);playing=false;nativeBuf=true;$('toast').classList.remove('show');ratioBadge.classList.remove('show');if(nativeTv)try{AndroidTvPlayer.stopStream()}catch(e){}}
 }
 function probe(){
   if(probing||document.hidden)return;
