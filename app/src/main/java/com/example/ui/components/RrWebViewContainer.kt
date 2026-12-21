@@ -6,6 +6,9 @@ import android.annotation.SuppressLint
 import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
+import android.view.InputDevice
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.InputMethodManager
@@ -186,7 +189,7 @@ private class RrAndroidBridge(
   private val onReadyNotified: () -> Unit,
   private val onPreloadLogos: (String) -> Unit,
   private val onSyncPlaylistLogos: (String, String) -> Unit,
-  private val onOpenNativeInput: (String, String, String) -> Unit,
+  private val onFocusInlineInput: (Float, Float) -> Unit,
 ) {
   @JavascriptInterface
   fun getRemoteConfigJson(): String = getRemoteJson()
@@ -250,8 +253,8 @@ private class RrAndroidBridge(
   }
 
   @JavascriptInterface
-  fun openNativeInput(kind: String, currentValue: String, placeholder: String) {
-    onOpenNativeInput(kind, currentValue, placeholder)
+  fun focusInlineInput(normX: Float, normY: Float) {
+    onFocusInlineInput(normX, normY)
   }
 
   @JavascriptInterface
@@ -363,7 +366,6 @@ fun RrWebViewContainer(
   var lastAppliedInsets by remember(mode) { mutableStateOf<List<Int>?>(null) }
   var tvAspectMode by remember(mode) { mutableStateOf("Fit") }
   var isLifecyclePaused by remember(mode) { mutableStateOf(false) }
-  var nativeInputRequest by remember(mode) { mutableStateOf<TvNativeInputRequest?>(null) }
   val activeTvWebView = remember(mode) { arrayOfNulls<WebView>(1) }
   val disposedFlag = remember(mode, renderGeneration) { java.util.concurrent.atomic.AtomicBoolean(false) }
   val inputActiveRef = remember(mode, renderGeneration) { java.util.concurrent.atomic.AtomicBoolean(false) }
@@ -598,14 +600,58 @@ fun RrWebViewContainer(
             onReadyNotified = { post { if (!disposedFlag.get()) latestInitialReady() } },
             onPreloadLogos = { urlsJson -> logoCache.preloadFromJson(urlsJson) },
             onSyncPlaylistLogos = { sig, urlsJson -> logoCache.syncPlaylistLogos(sig, urlsJson) },
-            onOpenNativeInput = { kind, currentVal, placeholder ->
+            onFocusInlineInput = { normX, normY ->
               inputActiveRef.set(true)
               latestInputActive(true)
-              post {
-                if (!disposedFlag.get()) {
-                  nativeInputRequest = TvNativeInputRequest(kind, currentVal, placeholder)
+              postDelayed({
+                if (disposedFlag.get() || !inputActiveRef.get()) return@postDelayed
+                requestFocus()
+                val w = width
+                val h = height
+                if (w > 0 && h > 0) {
+                  val x = normX.coerceIn(0.02f, 0.98f) * w
+                  val y = normY.coerceIn(0.02f, 0.98f) * h
+                  val downTime = SystemClock.uptimeMillis()
+                  val downEvent =
+                    MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, x, y, 0).apply {
+                      source = InputDevice.SOURCE_TOUCHSCREEN
+                    }
+                  val upEvent =
+                    MotionEvent.obtain(downTime, downTime + 12L, MotionEvent.ACTION_UP, x, y, 0).apply {
+                      source = InputDevice.SOURCE_TOUCHSCREEN
+                    }
+                  try {
+                    dispatchTouchEvent(downEvent)
+                    dispatchTouchEvent(upEvent)
+                  } finally {
+                    downEvent.recycle()
+                    upEvent.recycle()
+                  }
                 }
-              }
+                val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                postDelayed({
+                  if (!disposedFlag.get() && inputActiveRef.get()) {
+                    requestFocus()
+                    val imeVisible =
+                      ViewCompat.getRootWindowInsets(this)?.isVisible(WindowInsetsCompat.Type.ime()) == true
+                    if (!imeVisible) {
+                      ViewCompat.getWindowInsetsController(this)?.show(WindowInsetsCompat.Type.ime())
+                      imm?.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
+                    }
+                  }
+                }, 110L)
+                postDelayed({
+                  if (!disposedFlag.get() && inputActiveRef.get()) {
+                    val imeVisible =
+                      ViewCompat.getRootWindowInsets(this)?.isVisible(WindowInsetsCompat.Type.ime()) == true
+                    if (!imeVisible) {
+                      requestFocus()
+                      imm?.restartInput(this)
+                      imm?.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
+                    }
+                  }
+                }, 260L)
+              }, 40L)
             },
           )
         addJavascriptInterface(bridge, "Android")
@@ -837,48 +883,6 @@ fun RrWebViewContainer(
       AndroidView(
         factory = { fsView },
         modifier = Modifier.fillMaxSize(),
-      )
-    }
-
-    nativeInputRequest?.let { req ->
-      TvNativeInputBar(
-        request = req,
-        onLiveTextChanged = { kind, text ->
-          if (!disposedFlag.get()) {
-            val kJs = JSONObject.quote(kind)
-            val tJs = JSONObject.quote(text)
-            runCatching {
-              webView.evaluateJavascript(
-                "window.__rrOnNativeInputText && window.__rrOnNativeInputText($kJs, $tJs, false);",
-                null,
-              )
-            }
-          }
-        },
-        onSubmit = { kind, text ->
-          nativeInputRequest = null
-          inputActiveRef.set(false)
-          latestInputActive(false)
-          if (!disposedFlag.get()) {
-            val kJs = JSONObject.quote(kind)
-            val tJs = JSONObject.quote(text)
-            webView.requestFocus()
-            runCatching {
-              webView.evaluateJavascript(
-                "window.__rrOnNativeInputText && window.__rrOnNativeInputText($kJs, $tJs, true);",
-                null,
-              )
-            }
-          }
-        },
-        onDismiss = {
-          nativeInputRequest = null
-          inputActiveRef.set(false)
-          latestInputActive(false)
-          if (!disposedFlag.get()) {
-            webView.requestFocus()
-          }
-        },
       )
     }
   }
