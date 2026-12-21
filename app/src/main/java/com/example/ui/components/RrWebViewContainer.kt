@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.runtime.Composable
@@ -40,6 +41,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
@@ -48,6 +50,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -190,6 +193,8 @@ private class RrAndroidBridge(
   private val onPreloadLogos: (String) -> Unit,
   private val onSyncPlaylistLogos: (String, String) -> Unit,
   private val onFocusInlineInput: (Float, Float) -> Unit,
+  private val onOpenTvInput: (String, String) -> Unit,
+  private val onCloseTvInput: () -> Unit,
 ) {
   @JavascriptInterface
   fun getRemoteConfigJson(): String = getRemoteJson()
@@ -255,6 +260,16 @@ private class RrAndroidBridge(
   @JavascriptInterface
   fun focusInlineInput(normX: Float, normY: Float) {
     onFocusInlineInput(normX, normY)
+  }
+
+  @JavascriptInterface
+  fun openTvInput(kind: String, currentValue: String) {
+    onOpenTvInput(kind, currentValue)
+  }
+
+  @JavascriptInterface
+  fun closeTvInput() {
+    onCloseTvInput()
   }
 
   @JavascriptInterface
@@ -373,6 +388,44 @@ fun RrWebViewContainer(
   // Enable native RAM/disk WebP logo caching for BOTH TV and Mobile (instant logos + lower WebView RAM).
   val logoCache = remember(mode) { TvLogoCache(context) }
 
+  val tvInputProxy =
+    remember(mode) {
+      if (mode == AppMode.TV) {
+        TvInlineInputProxy(
+          context = context,
+          onLiveText = { kind, text, submit, closed ->
+            val wv = activeTvWebView[0] ?: return@TvInlineInputProxy
+            val kJs = JSONObject.quote(kind)
+            val tJs = JSONObject.quote(text)
+            wv.post {
+              if (!disposedFlag.get()) {
+                runCatching {
+                  wv.evaluateJavascript(
+                    "window.__rrSyncInlineInput && window.__rrSyncInlineInput($kJs, $tJs, $submit, $closed);",
+                    null,
+                  )
+                }
+              }
+            }
+          },
+          onActiveChanged = { active ->
+            inputActiveRef.set(active)
+            latestInputActive(active)
+          },
+          onReturnFocusToWebView = {
+            val wv = activeTvWebView[0]
+            wv?.post {
+              if (!disposedFlag.get()) {
+                wv.requestFocus()
+              }
+            }
+          },
+        )
+      } else {
+        null
+      }
+    }
+
   val tvPlayer =
     remember(mode) {
       if (mode == AppMode.TV) {
@@ -414,8 +467,9 @@ fun RrWebViewContainer(
     }
   }
 
-  DisposableEffect(tvPlayer, logoCache) {
+  DisposableEffect(tvPlayer, logoCache, tvInputProxy) {
     onDispose {
+      tvInputProxy?.release()
       tvPlayer?.release()
       logoCache.release()
     }
@@ -653,6 +707,20 @@ fun RrWebViewContainer(
                 }, 260L)
               }, 40L)
             },
+            onOpenTvInput = { kind, currentVal ->
+              if (tvInputProxy != null) {
+                inputActiveRef.set(true)
+                latestInputActive(true)
+                tvInputProxy.open(kind, currentVal)
+              }
+            },
+            onCloseTvInput = {
+              post {
+                if (!disposedFlag.get()) {
+                  tvInputProxy?.close(submit = false, notifyJs = false)
+                }
+              }
+            },
           )
         addJavascriptInterface(bridge, "Android")
         if (tvPlayer != null) {
@@ -883,6 +951,13 @@ fun RrWebViewContainer(
       AndroidView(
         factory = { fsView },
         modifier = Modifier.fillMaxSize(),
+      )
+    }
+
+    if (tvInputProxy != null) {
+      AndroidView(
+        factory = { tvInputProxy.attachToContainer() },
+        modifier = Modifier.size(1.dp).align(Alignment.TopStart),
       )
     }
   }
