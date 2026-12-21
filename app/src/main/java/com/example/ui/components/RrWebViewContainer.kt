@@ -186,6 +186,7 @@ private class RrAndroidBridge(
   private val onReadyNotified: () -> Unit,
   private val onPreloadLogos: (String) -> Unit,
   private val onSyncPlaylistLogos: (String, String) -> Unit,
+  private val onOpenNativeInput: (String, String, String) -> Unit,
 ) {
   @JavascriptInterface
   fun getRemoteConfigJson(): String = getRemoteJson()
@@ -246,6 +247,11 @@ private class RrAndroidBridge(
   @JavascriptInterface
   fun syncPlaylistLogos(playlistSig: String, urlsJson: String) {
     onSyncPlaylistLogos(playlistSig, urlsJson)
+  }
+
+  @JavascriptInterface
+  fun openNativeInput(kind: String, currentValue: String, placeholder: String) {
+    onOpenNativeInput(kind, currentValue, placeholder)
   }
 
   @JavascriptInterface
@@ -357,6 +363,7 @@ fun RrWebViewContainer(
   var lastAppliedInsets by remember(mode) { mutableStateOf<List<Int>?>(null) }
   var tvAspectMode by remember(mode) { mutableStateOf("Fit") }
   var isLifecyclePaused by remember(mode) { mutableStateOf(false) }
+  var nativeInputRequest by remember(mode) { mutableStateOf<TvNativeInputRequest?>(null) }
   val activeTvWebView = remember(mode) { arrayOfNulls<WebView>(1) }
   val disposedFlag = remember(mode, renderGeneration) { java.util.concurrent.atomic.AtomicBoolean(false) }
   val inputActiveRef = remember(mode, renderGeneration) { java.util.concurrent.atomic.AtomicBoolean(false) }
@@ -537,37 +544,15 @@ fun RrWebViewContainer(
             onFullscreenChanged = { fs -> post { latestFullscreen(fs) } },
             onInputActiveChanged = { active ->
               inputActiveRef.set(active)
+              latestInputActive(active)
               post {
                 if (disposedFlag.get()) return@post
-                latestInputActive(active)
                 val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
                 val insetsCtrl = ViewCompat.getWindowInsetsController(this)
                 if (active) {
-                  val triggerShow: () -> Unit = {
-                    if (!disposedFlag.get() && inputActiveRef.get()) {
-                      requestFocus()
-                      insetsCtrl?.show(WindowInsetsCompat.Type.ime())
-                      imm?.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
-                    }
-                  }
-                  triggerShow()
-                  postDelayed({
-                    val imeVisible =
-                      ViewCompat.getRootWindowInsets(this)?.isVisible(WindowInsetsCompat.Type.ime()) == true
-                    if (!disposedFlag.get() && inputActiveRef.get() && !imeVisible) {
-                      requestFocusFromTouch()
-                      triggerShow()
-                    }
-                  }, 90L)
-                  postDelayed({
-                    val imeVisible =
-                      ViewCompat.getRootWindowInsets(this)?.isVisible(WindowInsetsCompat.Type.ime()) == true
-                    if (!disposedFlag.get() && inputActiveRef.get() && !imeVisible) {
-                      requestFocus()
-                      @Suppress("DEPRECATION")
-                      imm?.showSoftInput(this, InputMethodManager.SHOW_FORCED)
-                    }
-                  }, 220L)
+                  requestFocus()
+                  insetsCtrl?.show(WindowInsetsCompat.Type.ime())
+                  imm?.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
                 } else {
                   insetsCtrl?.hide(WindowInsetsCompat.Type.ime())
                   imm?.hideSoftInputFromWindow(windowToken, 0)
@@ -613,6 +598,15 @@ fun RrWebViewContainer(
             onReadyNotified = { post { if (!disposedFlag.get()) latestInitialReady() } },
             onPreloadLogos = { urlsJson -> logoCache.preloadFromJson(urlsJson) },
             onSyncPlaylistLogos = { sig, urlsJson -> logoCache.syncPlaylistLogos(sig, urlsJson) },
+            onOpenNativeInput = { kind, currentVal, placeholder ->
+              inputActiveRef.set(true)
+              latestInputActive(true)
+              post {
+                if (!disposedFlag.get()) {
+                  nativeInputRequest = TvNativeInputRequest(kind, currentVal, placeholder)
+                }
+              }
+            },
           )
         addJavascriptInterface(bridge, "Android")
         if (tvPlayer != null) {
@@ -843,6 +837,48 @@ fun RrWebViewContainer(
       AndroidView(
         factory = { fsView },
         modifier = Modifier.fillMaxSize(),
+      )
+    }
+
+    nativeInputRequest?.let { req ->
+      TvNativeInputBar(
+        request = req,
+        onLiveTextChanged = { kind, text ->
+          if (!disposedFlag.get()) {
+            val kJs = JSONObject.quote(kind)
+            val tJs = JSONObject.quote(text)
+            runCatching {
+              webView.evaluateJavascript(
+                "window.__rrOnNativeInputText && window.__rrOnNativeInputText($kJs, $tJs, false);",
+                null,
+              )
+            }
+          }
+        },
+        onSubmit = { kind, text ->
+          nativeInputRequest = null
+          inputActiveRef.set(false)
+          latestInputActive(false)
+          if (!disposedFlag.get()) {
+            val kJs = JSONObject.quote(kind)
+            val tJs = JSONObject.quote(text)
+            webView.requestFocus()
+            runCatching {
+              webView.evaluateJavascript(
+                "window.__rrOnNativeInputText && window.__rrOnNativeInputText($kJs, $tJs, true);",
+                null,
+              )
+            }
+          }
+        },
+        onDismiss = {
+          nativeInputRequest = null
+          inputActiveRef.set(false)
+          latestInputActive(false)
+          if (!disposedFlag.get()) {
+            webView.requestFocus()
+          }
+        },
       )
     }
   }

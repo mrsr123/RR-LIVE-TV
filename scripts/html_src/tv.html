@@ -1080,14 +1080,13 @@ function filterSearch(){
 }
 q.addEventListener('input',filterSearch);
 function unlockQ(){
+  if(window.Android&&Android.openNativeInput){
+    try{Android.openNativeInput('search',q.value||'','Search Channel...');return}catch(e){}
+  }
   q.readOnly=false;q.removeAttribute('readonly');inputUnlocked=true;
   try{q.focus()}catch(e){}
   try{var vlen=(q.value||'').length;if(q.setSelectionRange)q.setSelectionRange(vlen,vlen)}catch(e){}
   try{if(window.Android&&Android.setInputActive)Android.setInputActive(true)}catch(e){}
-  if(window.requestAnimationFrame){
-    requestAnimationFrame(function(){if(inputUnlocked&&!q.readOnly){try{q.focus()}catch(e){}}});
-  }
-  setTimeout(function(){if(inputUnlocked&&!q.readOnly){try{q.focus()}catch(e){}}},65);
 }
 q.addEventListener('click',function(e){e.stopPropagation();unlockQ()});
 $('allbar').onclick=function(){setCat('All');var j=list.indexOf(cur);fi.chan=j>-1?j+CO:CO;setFocus(fi.chan,true)};
@@ -1304,7 +1303,13 @@ function resetChOrder(){ls('rr_orderk',null);ls('rr_order',null);reparse('Channe
 function resetCatOrder(){ls('rr_catk',null);ls('rr_catord',null);reparse('Category order reset')}
 function act(e){
   var id=e.id;
-  if(id==='uin'){uin.readOnly=false;uin.focus();inputUnlocked=true;try{if(window.Android&&Android.setInputActive)Android.setInputActive(true)}catch(err){}}
+  if(id==='uin'){
+    if(window.Android&&Android.openNativeInput){
+      try{Android.openNativeInput('m3u',uin.value||'','https://example.com/playlist.m3u');return}catch(err){}
+    }
+    uin.readOnly=false;uin.removeAttribute('readonly');uin.focus();inputUnlocked=true;
+    try{if(window.Android&&Android.setInputActive)Android.setInputActive(true)}catch(err){}
+  }
   else if(id==='s-save')applyUrl();
   else if(id==='s-file')$('fin').click();
   else if(id==='s-reset')resetSrc();
@@ -1754,6 +1759,21 @@ if(c0){
 }
 setInterval(function(){if(navigator.onLine!==false&&!document.hidden)refresh(false,true)},60000);
 
+window.__rrOnNativeInputText=function(kind,text,submit){
+  try{
+    if(kind==='search'){
+      q.value=text||'';
+      filterSearch();
+      if(submit&&panel==='chan'){
+        fi.chan=list.length?CO:1;
+        setFocus(fi.chan,true);
+      }
+    }else if(kind==='m3u'){
+      uin.value=String(text||'').trim();
+      if(submit&&uin.value)applyUrl();
+    }
+  }catch(e){}
+};
 window.__rrIsTextInputActive=function(){
   var ae=document.activeElement;
   return !!(ae&&(ae===q||ae===uin)&&!ae.readOnly);
