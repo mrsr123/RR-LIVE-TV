@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.view.View
 import android.view.ViewGroup
+import android.view.inputmethod.InputMethodManager
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.ValueCallback
@@ -516,7 +517,25 @@ fun RrWebViewContainer(
             onSwitchMode = { post { latestSwitchMode() } },
             onOpenExternalUrl = { url -> post { latestOpenExternal(url) } },
             onFullscreenChanged = { fs -> post { latestFullscreen(fs) } },
-            onInputActiveChanged = { active -> post { latestInputActive(active) } },
+            onInputActiveChanged = { active ->
+              post {
+                if (disposedFlag.get()) return@post
+                latestInputActive(active)
+                val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                if (active) {
+                  requestFocus()
+                  imm?.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
+                  postDelayed({
+                    if (!disposedFlag.get()) {
+                      requestFocus()
+                      imm?.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
+                    }
+                  }, 90L)
+                } else {
+                  imm?.hideSoftInputFromWindow(windowToken, 0)
+                }
+              }
+            },
             onExitRequested = { post { latestExit() } },
             onFetchTextResult = { reqId, body ->
               post {
@@ -708,10 +727,14 @@ fun RrWebViewContainer(
       onWebViewDisposed(webView)
       pendingFileCallback?.onReceiveValue(null)
       pendingFileCallback = null
+      runCatching { webView.onPause() }
       runCatching { webView.stopLoading() }
+      runCatching { webView.loadUrl("about:blank") }
       runCatching { (webView.parent as? ViewGroup)?.removeView(webView) }
       runCatching { webView.removeAllViews() }
-      runCatching { webView.destroy() }
+      webView.post {
+        runCatching { webView.destroy() }
+      }
       thread(isDaemon = true, name = "rr-cache-prune") {
         CacheHygiene.pruneIfOversized(context)
       }

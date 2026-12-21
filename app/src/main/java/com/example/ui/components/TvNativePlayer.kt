@@ -114,7 +114,7 @@ class TvNativePlayer(
       .setBufferDurationsMs(
         if (isLowRam) 15_000 else 22_000, // minBufferMs: smooth continuous playback
         if (isLowRam) 32_000 else 50_000, // maxBufferMs: handles bursty IPTV CDNs
-        if (isLowRam) 1_600 else 1_400,   // bufferForPlaybackMs: fast start without instant underrun
+        if (isLowRam) 1_400 else 1_200,   // bufferForPlaybackMs: snappy channel start without instant underrun
         if (isLowRam) 4_000 else 3_500,   // bufferForPlaybackAfterRebufferMs: solid recovery cushion
       )
       .setBackBuffer(0, false)            // no stale rewind buffer; saves RAM on Android 7 TV
@@ -322,11 +322,13 @@ class TvNativePlayer(
       if (released) return@runOnMain
       released = true
       active = false
-      exoPlayer.removeListener(listener)
-      playerView.player = null
-      exoPlayer.release()
-      streamClient.dispatcher.executorService.shutdown()
-      streamClient.connectionPool.evictAll()
+      runCatching { exoPlayer.removeListener(listener) }
+      runCatching { playerView.player = null }
+      runCatching { exoPlayer.stop() }
+      runCatching { exoPlayer.clearMediaItems() }
+      runCatching { exoPlayer.release() }
+      runCatching { streamClient.dispatcher.executorService.shutdown() }
+      runCatching { streamClient.connectionPool.evictAll() }
     }
   }
 

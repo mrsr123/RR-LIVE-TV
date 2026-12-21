@@ -124,6 +124,15 @@ class MainActivity : ComponentActivity() {
       var initialContentReady by remember { mutableStateOf(false) }
       // Paint SplashScreenOverlay on frame 1 before instantiating heavy WebView/ExoPlayer/OkHttp.
       var mountContent by remember { mutableStateOf(!uiState.showSplash) }
+      var isSwitchingMode by remember { mutableStateOf(false) }
+
+      LaunchedEffect(isSwitchingMode) {
+        if (isSwitchingMode) {
+          // Give Android hardware video decoders time to release old WebView <video> before mounting TV ExoPlayer.
+          delay(220L)
+          isSwitchingMode = false
+        }
+      }
 
       LaunchedEffect(Unit) {
         if (!mountContent) {
@@ -197,7 +206,7 @@ class MainActivity : ComponentActivity() {
                 viewModel.selectMode(mode)
               },
             )
-          } else if (mountContent) {
+          } else if (mountContent && !isSwitchingMode) {
             RrWebViewContainer(
               mode = currentMode,
               rawConfigJson = uiState.rawConfigJson,
@@ -223,8 +232,20 @@ class MainActivity : ComponentActivity() {
             ModeSwitchDialog(
               currentMode = uiState.selectedMode,
               onSelectMode = { mode ->
+                val changed = mode != uiState.selectedMode
                 isHtmlFullscreen = false
                 isHtmlTextInputActive = false
+                if (changed) {
+                  activeWebView?.let { wv ->
+                    runCatching {
+                      wv.evaluateJavascript(
+                        "window.__rrSetOverlayPaused && window.__rrSetOverlayPaused(true);",
+                        null,
+                      )
+                    }
+                  }
+                  isSwitchingMode = true
+                }
                 viewModel.selectMode(mode)
               },
               onDismiss = { viewModel.dismissModeSwitcher() },
@@ -325,13 +346,20 @@ class MainActivity : ComponentActivity() {
         }
       }
       if (isTvRemoteKey(event.keyCode)) {
-        if (event.action == KeyEvent.ACTION_DOWN && isTvDigitKey(event.keyCode) && event.repeatCount > 0) {
+        val isNoRepeatKey =
+          isTvDigitKey(event.keyCode) ||
+            event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
+            event.keyCode == KeyEvent.KEYCODE_ENTER ||
+            event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER ||
+            event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT
+        if (event.action == KeyEvent.ACTION_DOWN && isNoRepeatKey && event.repeatCount > 0) {
           return true
         }
         val needsUp =
           event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
             event.keyCode == KeyEvent.KEYCODE_ENTER ||
-            event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER
+            event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER ||
+            event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT
         val type =
           when (event.action) {
             KeyEvent.ACTION_DOWN -> "down"
@@ -339,10 +367,12 @@ class MainActivity : ComponentActivity() {
             else -> null
           }
         if (type != null) {
-          activeWebView?.evaluateJavascript(
-            "window.__rrOnTvKey && window.__rrOnTvKey('$type',${event.keyCode});",
-            null,
-          )
+          runCatching {
+            activeWebView?.evaluateJavascript(
+              "window.__rrOnTvKey && window.__rrOnTvKey('$type',${event.keyCode});",
+              null,
+            )
+          }
           return true
         }
       }
