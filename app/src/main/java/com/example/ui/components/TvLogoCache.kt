@@ -13,8 +13,10 @@ import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executors
+import java.util.concurrent.PriorityBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
@@ -41,9 +43,22 @@ internal class TvLogoCache(context: Context) {
     maxDiskBytes = if (isLowRam) 6L * 1024L * 1024L else 10L * 1024L * 1024L
     targetDiskBytes = if (isLowRam) 4L * 1024L * 1024L else 7L * 1024L * 1024L
     maxLogoDimPx = if (isLowRam) 128 else 160
-    poolSize = if (isLowRam) 4 else 5
+    poolSize = if (isLowRam) 5 else 8
   }
 
+  private class PriorityTask(
+    val priority: Int,
+    val seq: Long,
+    private val action: () -> Unit,
+  ) : Runnable, Comparable<PriorityTask> {
+    override fun run() = action()
+    override fun compareTo(other: PriorityTask): Int {
+      val p = priority.compareTo(other.priority)
+      return if (p != 0) p else seq.compareTo(other.seq)
+    }
+  }
+
+  private val taskSeq = AtomicLong(0L)
   private val legacyDir = File(appContext.filesDir, "tv_logos")
   private val logoDir = File(appContext.filesDir, "tv_logos_v2").apply { mkdirs() }
   private val knownUrls = ConcurrentHashMap.newKeySet<String>()
@@ -55,7 +70,13 @@ internal class TvLogoCache(context: Context) {
     }
 
   private val executor =
-    Executors.newFixedThreadPool(poolSize) { r ->
+    ThreadPoolExecutor(
+      poolSize,
+      poolSize,
+      30L,
+      TimeUnit.SECONDS,
+      PriorityBlockingQueue<Runnable>(),
+    ) { r ->
       Thread {
         Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
         r.run()
@@ -68,12 +89,12 @@ internal class TvLogoCache(context: Context) {
   private val client =
     OkHttpClient.Builder()
       .dispatcher(
-        Dispatcher(executor).apply {
-          maxRequests = if (isLowRam) 6 else 10
-          maxRequestsPerHost = 3
+        Dispatcher().apply {
+          maxRequests = if (isLowRam) 8 else 16
+          maxRequestsPerHost = if (isLowRam) 4 else 6
         },
       )
-      .connectionPool(ConnectionPool(6, 45, TimeUnit.SECONDS))
+      .connectionPool(ConnectionPool(8, 60, TimeUnit.SECONDS))
       .connectTimeout(4, TimeUnit.SECONDS)
       .readTimeout(5, TimeUnit.SECONDS)
       .followRedirects(true)
@@ -93,7 +114,7 @@ internal class TvLogoCache(context: Context) {
 
   fun preloadFromJson(urlsJson: String) {
     if (released || executor.isShutdown) return
-    safeExecute {
+    safeExecute(PRIORITY_PRELOAD) {
       if (released) return@safeExecute
       val urls =
         runCatching {
@@ -110,13 +131,13 @@ internal class TvLogoCache(context: Context) {
         knownUrls.add(u)
       }
 
-      // Warm visible logos first; cap eager disk preload on low-RAM devices to save memory & storage.
-      val preloadLimit = if (isLowRam) 72 else 180
+      // Warm only the top visible screenful so background preload never chokes live on-demand logos.
+      val preloadLimit = if (isLowRam) 24 else 36
       var queued = 0
       for (u in urls) {
         if (released || queued >= preloadLimit) break
         if (memoryCache.get(u) != null || diskFileFor(u).exists()) continue
-        enqueueFetch(u)
+        enqueueFetch(u, PRIORITY_PRELOAD)
         queued++
       }
 
@@ -136,7 +157,7 @@ internal class TvLogoCache(context: Context) {
 
     val logo =
       try {
-        enqueueFetch(url).get(3800, TimeUnit.MILLISECONDS)
+        enqueueFetch(url, PRIORITY_ONDEMAND).get(3800, TimeUnit.MILLISECONDS)
       } catch (_: Throwable) {
         null
       }
@@ -164,16 +185,16 @@ internal class TvLogoCache(context: Context) {
     }
   }
 
-  private fun safeExecute(task: () -> Unit) {
+  private fun safeExecute(priority: Int = PRIORITY_PRELOAD, task: () -> Unit) {
     if (released || executor.isShutdown) return
     try {
-      executor.execute(task)
+      executor.execute(PriorityTask(priority, taskSeq.incrementAndGet(), task))
     } catch (_: Throwable) {
       // Ignore submissions racing with release().
     }
   }
 
-  private fun enqueueFetch(url: String): CompletableFuture<CachedLogo?> {
+  private fun enqueueFetch(url: String, priority: Int = PRIORITY_ONDEMAND): CompletableFuture<CachedLogo?> {
     inFlight[url]?.let { return it }
     val promise = CompletableFuture<CachedLogo?>()
     if (released || executor.isShutdown) {
@@ -184,22 +205,24 @@ internal class TvLogoCache(context: Context) {
     if (existing != null) return existing
 
     try {
-      executor.execute {
-        var result: CachedLogo? = null
-        try {
-          if (!released) {
-            result =
-              memoryCache.get(url)
-                ?: readFromDisk(url)?.also { memoryCache.put(url, it) }
-                ?: downloadAndCache(url)
+      executor.execute(
+        PriorityTask(priority, taskSeq.incrementAndGet()) {
+          var result: CachedLogo? = null
+          try {
+            if (!released) {
+              result =
+                memoryCache.get(url)
+                  ?: readFromDisk(url)?.also { memoryCache.put(url, it) }
+                  ?: downloadAndCache(url)
+            }
+          } catch (_: Throwable) {
+            result = null
+          } finally {
+            promise.complete(result)
+            inFlight.remove(url, promise)
           }
-        } catch (_: Throwable) {
-          result = null
-        } finally {
-          promise.complete(result)
-          inFlight.remove(url, promise)
-        }
-      }
+        },
+      )
     } catch (_: Throwable) {
       promise.complete(null)
       inFlight.remove(url, promise)
@@ -233,7 +256,7 @@ internal class TvLogoCache(context: Context) {
         val optimized = downscaleRasterIfNeeded(rawBytes, mime)
         val cached = CachedLogo(optimized.first, optimized.second)
         memoryCache.put(url, cached)
-        writeToDisk(url, cached)
+        safeExecute(PRIORITY_PRELOAD) { writeToDisk(url, cached) }
         cached
       }
     } catch (_: Throwable) {
@@ -424,6 +447,8 @@ internal class TvLogoCache(context: Context) {
   }
 
   companion object {
+    private const val PRIORITY_ONDEMAND = 0
+    private const val PRIORITY_PRELOAD = 1
     private const val MAX_SINGLE_DOWNLOAD_BYTES = 2 * 1024 * 1024
   }
 }

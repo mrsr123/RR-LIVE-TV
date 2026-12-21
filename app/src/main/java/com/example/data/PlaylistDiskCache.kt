@@ -126,22 +126,35 @@ object PlaylistDiskCache {
       return remoteConfig.directPlaylistText
     }
 
-    val candidates = buildList {
-      val configured = remoteConfig.m3uUrl.trim()
-      if (configured.startsWith("http://", ignoreCase = true) ||
-        configured.startsWith("https://", ignoreCase = true)
-      ) {
-        add(normalizeGitHubRaw(configured))
-      }
-      add(DEFAULT_REFS_URL)
-      add(DEFAULT_MAIN_URL)
-      add(DEFAULT_MIRROR_URL)
-    }.distinct()
+    val defaultUrls = listOf(DEFAULT_REFS_URL, DEFAULT_MAIN_URL, DEFAULT_MIRROR_URL)
+    val configured = remoteConfig.m3uUrl.trim()
+    val hasCustomRemote =
+      (configured.startsWith("http://", ignoreCase = true) ||
+        configured.startsWith("https://", ignoreCase = true)) &&
+        normalizeGitHubRaw(configured) !in defaultUrls
 
+    val result =
+      if (hasCustomRemote) {
+        fetchRace(listOf(normalizeGitHubRaw(configured)), 10L)
+          ?: fetchRace(defaultUrls, 8L)
+      } else {
+        fetchRace(defaultUrls, 10L)
+      }
+
+    if (result != null && isValidPlaylist(result)) {
+      save(context, mode, result)
+      return result
+    }
+    return null
+  }
+
+  private fun fetchRace(candidates: List<String>, timeoutSeconds: Long): String? {
+    val unique = candidates.distinct()
+    if (unique.isEmpty()) return null
     val winner = java.util.concurrent.CompletableFuture<String?>()
-    val remaining = java.util.concurrent.atomic.AtomicInteger(candidates.size)
+    val remaining = java.util.concurrent.atomic.AtomicInteger(unique.size)
     val calls = java.util.concurrent.CopyOnWriteArrayList<okhttp3.Call>()
-    for (url in candidates) {
+    for (url in unique) {
       thread(isDaemon = true, name = "rr-pl-race") {
         val req =
           Request.Builder()
@@ -171,12 +184,7 @@ object PlaylistDiskCache {
         }
       }
     }
-    val result = runCatching { winner.get(10, TimeUnit.SECONDS) }.getOrNull()
-    if (result != null && isValidPlaylist(result)) {
-      save(context, mode, result)
-      return result
-    }
-    return null
+    return runCatching { winner.get(timeoutSeconds, TimeUnit.SECONDS) }.getOrNull()
   }
 
   private fun normalizeGitHubRaw(url: String): String =

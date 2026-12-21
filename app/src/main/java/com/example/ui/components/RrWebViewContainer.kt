@@ -526,11 +526,19 @@ fun RrWebViewContainer(
                   requestFocus()
                   imm?.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
                   postDelayed({
-                    if (!disposedFlag.get()) {
+                    if (!disposedFlag.get() && imm?.isActive(this) != true) {
                       requestFocus()
+                      requestFocusFromTouch()
                       imm?.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
                     }
-                  }, 90L)
+                  }, 70L)
+                  postDelayed({
+                    if (!disposedFlag.get() && imm?.isActive(this) != true) {
+                      requestFocus()
+                      @Suppress("DEPRECATION")
+                      imm?.showSoftInput(this, InputMethodManager.SHOW_FORCED)
+                    }
+                  }, 180L)
                 } else {
                   imm?.hideSoftInputFromWindow(windowToken, 0)
                 }
