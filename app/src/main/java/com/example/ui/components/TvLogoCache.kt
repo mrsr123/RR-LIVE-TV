@@ -4,6 +4,7 @@ import android.app.ActivityManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.os.Build
 import android.os.Process
 import android.util.LruCache
 import android.webkit.WebResourceResponse
@@ -13,10 +14,9 @@ import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.PriorityBlockingQueue
-import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicInteger
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
@@ -28,60 +28,73 @@ internal class TvLogoCache(context: Context) {
   private data class CachedLogo(val mimeType: String, val bytes: ByteArray)
 
   private val appContext = context.applicationContext
+  private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
   private val isLowRam: Boolean
   private val maxMemBytes: Int
   private val maxDiskBytes: Long
   private val targetDiskBytes: Long
   private val maxLogoDimPx: Int
-  private val poolSize: Int
+  private val onDemandPoolSize: Int
+  private val bulkPoolSize: Int
 
   init {
     val am = appContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
     val memClassMb = am?.memoryClass ?: 64
     isLowRam = (am?.isLowRamDevice == true) || memClassMb <= 128
     maxMemBytes = if (isLowRam) 3 * 1024 * 1024 else 6 * 1024 * 1024
-    maxDiskBytes = if (isLowRam) 6L * 1024L * 1024L else 10L * 1024L * 1024L
-    targetDiskBytes = if (isLowRam) 4L * 1024L * 1024L else 7L * 1024L * 1024L
-    maxLogoDimPx = if (isLowRam) 128 else 160
-    poolSize = if (isLowRam) 5 else 8
+    // Compact WebP 80-96px logos average ~2-4 KB each (~3 MB for 1,000 unique channels).
+    maxDiskBytes = if (isLowRam) 5L * 1024L * 1024L else 9L * 1024L * 1024L
+    targetDiskBytes = if (isLowRam) 3_500_000L else 6_500_000L
+    maxLogoDimPx = if (isLowRam) 80 else 96
+    onDemandPoolSize = if (isLowRam) 4 else 6
+    bulkPoolSize = if (isLowRam) 2 else 3
   }
 
-  private class PriorityTask(
-    val priority: Int,
-    val seq: Long,
-    private val action: () -> Unit,
-  ) : Runnable, Comparable<PriorityTask> {
-    override fun run() = action()
-    override fun compareTo(other: PriorityTask): Int {
-      val p = priority.compareTo(other.priority)
-      return if (p != 0) p else seq.compareTo(other.seq)
-    }
-  }
-
-  private val taskSeq = AtomicLong(0L)
   private val legacyDir = File(appContext.filesDir, "tv_logos")
-  private val logoDir = File(appContext.filesDir, "tv_logos_v2").apply { mkdirs() }
+  private val legacyDirV2 = File(appContext.filesDir, "tv_logos_v2")
+  private val logoDir = File(appContext.filesDir, "tv_logos_v3").apply { mkdirs() }
   private val knownUrls = ConcurrentHashMap.newKeySet<String>()
   private val inFlight = ConcurrentHashMap<String, CompletableFuture<CachedLogo?>>()
+  private val bulkSyncGen = AtomicInteger(0)
+  @Volatile private var lastRegisteredSig: String = ""
 
   private val memoryCache =
     object : LruCache<String, CachedLogo>(maxMemBytes) {
       override fun sizeOf(key: String, value: CachedLogo): Int = value.bytes.size.coerceAtLeast(1)
     }
 
-  private val executor =
-    ThreadPoolExecutor(
-      poolSize,
-      poolSize,
-      30L,
-      TimeUnit.SECONDS,
-      PriorityBlockingQueue<Runnable>(),
-    ) { r ->
+  // Dedicated high-priority pool for visible on-screen logos so they never starve behind bulk sync.
+  private val onDemandExecutor =
+    Executors.newFixedThreadPool(onDemandPoolSize) { r ->
+      Thread {
+        Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT)
+        r.run()
+      }.apply {
+        name = "rr-logo-ui"
+        isDaemon = true
+      }
+    }
+
+  // Separate low-priority background pool to warm all missing logos of the active M3U once.
+  private val bulkExecutor =
+    Executors.newFixedThreadPool(bulkPoolSize) { r ->
+      Thread {
+        Process.setThreadPriority(Process.THREAD_PRIORITY_LOWEST)
+        r.run()
+      }.apply {
+        name = "rr-logo-bg"
+        isDaemon = true
+      }
+    }
+
+  // Dedicated tiny coordinator thread for parsing JSON, pruning orphans, and scheduling bulk work.
+  private val coordExecutor =
+    Executors.newSingleThreadExecutor { r ->
       Thread {
         Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
         r.run()
       }.apply {
-        name = "rr-tv-logo"
+        name = "rr-logo-coord"
         isDaemon = true
       }
     }
@@ -96,7 +109,7 @@ internal class TvLogoCache(context: Context) {
       )
       .connectionPool(ConnectionPool(8, 60, TimeUnit.SECONDS))
       .connectTimeout(4, TimeUnit.SECONDS)
-      .readTimeout(5, TimeUnit.SECONDS)
+      .readTimeout(6, TimeUnit.SECONDS)
       .followRedirects(true)
       .followSslRedirects(true)
       .build()
@@ -104,45 +117,92 @@ internal class TvLogoCache(context: Context) {
   @Volatile private var released = false
 
   init {
-    executor.execute {
-      if (legacyDir.exists()) {
-        runCatching { legacyDir.deleteRecursively() }
-      }
+    safeExec(coordExecutor) {
+      if (legacyDir.exists()) runCatching { legacyDir.deleteRecursively() }
+      if (legacyDirV2.exists()) runCatching { legacyDirV2.deleteRecursively() }
       pruneDiskCacheIfNeeded()
     }
   }
 
-  fun preloadFromJson(urlsJson: String) {
-    if (released || executor.isShutdown) return
-    safeExecute(PRIORITY_PRELOAD) {
-      if (released) return@safeExecute
+  /**
+   * Registers ALL unique logo URLs from the active M3U playlist, prunes orphaned logo files from
+   * previous playlists when the playlist changes, and downloads all missing logos once in the
+   * background at low priority.
+   */
+  fun syncPlaylistLogos(playlistSig: String, urlsJson: String) {
+    if (released) return
+    val gen = bulkSyncGen.incrementAndGet()
+    safeExec(coordExecutor) {
+      if (released || gen != bulkSyncGen.get()) return@safeExec
       val urls =
         runCatching {
           val arr = JSONArray(urlsJson)
-          buildList(arr.length()) {
-            for (i in 0 until arr.length()) {
-              val u = arr.optString(i, "").trim()
-              if (isHttpUrl(u)) add(u)
-            }
+          val seen = LinkedHashSet<String>(arr.length())
+          for (i in 0 until arr.length()) {
+            val u = arr.optString(i, "").trim()
+            if (isHttpUrl(u)) seen.add(u)
           }
-        }.getOrNull() ?: return@safeExecute
+          seen.toList()
+        }.getOrNull() ?: return@safeExec
 
+      if (urls.isEmpty()) return@safeExec
+
+      // Keep knownUrls aligned with the active M3U so interceptRequest serves 100% of channels.
+      val nextKnown = HashSet<String>(urls.size)
+      nextKnown.addAll(urls)
+      knownUrls.clear()
+      knownUrls.addAll(nextKnown)
+
+      val cleanSig = playlistSig.ifBlank { computeListSig(urls) }
+      val prevSyncedSig = prefs.getString(KEY_SYNCED_SIG, "").orEmpty()
+      val isNewPlaylist = prevSyncedSig.isNotEmpty() && prevSyncedSig != cleanSig
+
+      if (isNewPlaylist || (lastRegisteredSig.isNotEmpty() && lastRegisteredSig != cleanSig)) {
+        // Delete orphaned logos that are no longer part of the new M3U so storage never bloats.
+        pruneOrphansNotIn(urls)
+        memoryCache.evictAll()
+      }
+      lastRegisteredSig = cleanSig
+
+      // Determine which URLs are missing from disk.
+      val missing = ArrayList<String>()
       for (u in urls) {
-        knownUrls.add(u)
+        if (released || gen != bulkSyncGen.get()) return@safeExec
+        if (memoryCache.get(u) == null && !diskFileFor(u).exists()) {
+          missing.add(u)
+        }
       }
 
-      // Warm only the top visible screenful so background preload never chokes live on-demand logos.
-      val preloadLimit = if (isLowRam) 24 else 36
-      var queued = 0
-      for (u in urls) {
-        if (released || queued >= preloadLimit) break
-        if (memoryCache.get(u) != null || diskFileFor(u).exists()) continue
-        enqueueFetch(u, PRIORITY_PRELOAD)
-        queued++
+      if (missing.isEmpty()) {
+        prefs.edit().putString(KEY_SYNCED_SIG, cleanSig).apply()
+        pruneDiskCacheIfNeeded()
+        return@safeExec
       }
 
-      pruneDiskCacheIfNeeded()
+      // If this playlist already finished a full sync pass and only a few broken URLs remain,
+      // avoid aggressively re-fetching broken links on every single app launch.
+      if (prevSyncedSig == cleanSig && missing.size <= maxOf(10, urls.size / 12)) {
+        pruneDiskCacheIfNeeded()
+        return@safeExec
+      }
+
+      // Schedule gentle low-priority background download of all missing logos (capped by disk budget).
+      val remainingCount = AtomicInteger(missing.size)
+      for (u in missing) {
+        if (released || gen != bulkSyncGen.get()) return@safeExec
+        enqueueFetch(u, useBulkPool = true, syncGen = gen) {
+          if (!released && gen == bulkSyncGen.get() && remainingCount.decrementAndGet() == 0) {
+            pruneDiskCacheIfNeeded()
+            prefs.edit().putString(KEY_SYNCED_SIG, cleanSig).apply()
+          }
+        }
+      }
     }
+  }
+
+  /** Legacy bridge kept for compatibility; delegates to syncPlaylistLogos(). */
+  fun preloadFromJson(urlsJson: String) {
+    syncPlaylistLogos("", urlsJson)
   }
 
   fun interceptRequest(url: String): WebResourceResponse? {
@@ -157,7 +217,7 @@ internal class TvLogoCache(context: Context) {
 
     val logo =
       try {
-        enqueueFetch(url, PRIORITY_ONDEMAND).get(3800, TimeUnit.MILLISECONDS)
+        enqueueFetch(url, useBulkPool = false, syncGen = bulkSyncGen.get()).get(4000, TimeUnit.MILLISECONDS)
       } catch (_: Throwable) {
         null
       }
@@ -165,67 +225,87 @@ internal class TvLogoCache(context: Context) {
   }
 
   fun clearAll() {
+    bulkSyncGen.incrementAndGet()
     knownUrls.clear()
+    lastRegisteredSig = ""
+    prefs.edit().remove(KEY_SYNCED_SIG).apply()
     memoryCache.evictAll()
     inFlight.values.forEach { it.cancel(true) }
     inFlight.clear()
     runCatching { legacyDir.deleteRecursively() }
+    runCatching { legacyDirV2.deleteRecursively() }
     runCatching { logoDir.deleteRecursively() }
     runCatching { logoDir.mkdirs() }
   }
 
   fun release() {
     released = true
+    bulkSyncGen.incrementAndGet()
     inFlight.values.forEach { it.cancel(true) }
     inFlight.clear()
-    executor.shutdownNow()
+    runCatching { coordExecutor.shutdownNow() }
+    runCatching { bulkExecutor.shutdownNow() }
+    runCatching { onDemandExecutor.shutdownNow() }
     runCatching {
       client.dispatcher.executorService.shutdown()
       client.connectionPool.evictAll()
     }
   }
 
-  private fun safeExecute(priority: Int = PRIORITY_PRELOAD, task: () -> Unit) {
-    if (released || executor.isShutdown) return
+  private fun safeExec(pool: java.util.concurrent.ExecutorService, task: () -> Unit) {
+    if (released || pool.isShutdown) return
     try {
-      executor.execute(PriorityTask(priority, taskSeq.incrementAndGet(), task))
+      pool.execute(task)
     } catch (_: Throwable) {
       // Ignore submissions racing with release().
     }
   }
 
-  private fun enqueueFetch(url: String, priority: Int = PRIORITY_ONDEMAND): CompletableFuture<CachedLogo?> {
-    inFlight[url]?.let { return it }
+  private fun enqueueFetch(
+    url: String,
+    useBulkPool: Boolean,
+    syncGen: Int,
+    onDone: (() -> Unit)? = null,
+  ): CompletableFuture<CachedLogo?> {
+    inFlight[url]?.let { existing ->
+      if (onDone != null) existing.whenComplete { _, _ -> onDone() }
+      return existing
+    }
     val promise = CompletableFuture<CachedLogo?>()
-    if (released || executor.isShutdown) {
+    val pool = if (useBulkPool) bulkExecutor else onDemandExecutor
+    if (released || pool.isShutdown) {
       promise.complete(null)
+      onDone?.invoke()
       return promise
     }
-    val existing = inFlight.putIfAbsent(url, promise)
-    if (existing != null) return existing
+    val raced = inFlight.putIfAbsent(url, promise)
+    if (raced != null) {
+      if (onDone != null) raced.whenComplete { _, _ -> onDone() }
+      return raced
+    }
 
     try {
-      executor.execute(
-        PriorityTask(priority, taskSeq.incrementAndGet()) {
-          var result: CachedLogo? = null
-          try {
-            if (!released) {
-              result =
-                memoryCache.get(url)
-                  ?: readFromDisk(url)?.also { memoryCache.put(url, it) }
-                  ?: downloadAndCache(url)
-            }
-          } catch (_: Throwable) {
-            result = null
-          } finally {
-            promise.complete(result)
-            inFlight.remove(url, promise)
+      pool.execute {
+        var result: CachedLogo? = null
+        try {
+          if (!released && (!useBulkPool || syncGen == bulkSyncGen.get())) {
+            result =
+              memoryCache.get(url)
+                ?: readFromDisk(url)?.also { memoryCache.put(url, it) }
+                ?: downloadAndCache(url)
           }
-        },
-      )
+        } catch (_: Throwable) {
+          result = null
+        } finally {
+          promise.complete(result)
+          inFlight.remove(url, promise)
+          onDone?.invoke()
+        }
+      }
     } catch (_: Throwable) {
       promise.complete(null)
       inFlight.remove(url, promise)
+      onDone?.invoke()
     }
     return promise
   }
@@ -236,7 +316,7 @@ internal class TvLogoCache(context: Context) {
         .url(url)
         .header(
           "User-Agent",
-          "Mozilla/5.0 (Linux; Android 11; Android TV) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36",
+          "Mozilla/5.0 (Linux; Android 11; Mobile) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36",
         )
         .header("Accept", "image/webp,image/png,image/jpeg,image/svg+xml,image/*,*/*;q=0.8")
         .get()
@@ -256,7 +336,8 @@ internal class TvLogoCache(context: Context) {
         val optimized = downscaleRasterIfNeeded(rawBytes, mime)
         val cached = CachedLogo(optimized.first, optimized.second)
         memoryCache.put(url, cached)
-        safeExecute(PRIORITY_PRELOAD) { writeToDisk(url, cached) }
+        // Persist asynchronously so visible <img> rendering never waits on disk I/O.
+        safeExec(coordExecutor) { writeToDisk(url, cached) }
         cached
       }
     } catch (_: Throwable) {
@@ -288,7 +369,8 @@ internal class TvLogoCache(context: Context) {
       val w = bounds.outWidth
       val h = bounds.outHeight
       val maxDim = maxOf(w, h)
-      if (maxDim <= 0 || (maxDim <= maxLogoDimPx && bytes.size <= 48_000)) {
+      if (maxDim <= 0) return mime to bytes
+      if (maxDim <= maxLogoDimPx && bytes.size <= 10_000 && mime == "image/webp") {
         return mime to bytes
       }
 
@@ -314,27 +396,17 @@ internal class TvLogoCache(context: Context) {
           decoded
         }
       val out = ByteArrayOutputStream()
-      val hasAlpha = scaled.hasAlpha()
-      val useWebp = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R
-      val outMime =
-        when {
-          useWebp -> {
-            scaled.compress(Bitmap.CompressFormat.WEBP_LOSSY, 82, out)
-            "image/webp"
-          }
-          hasAlpha -> {
-            scaled.compress(Bitmap.CompressFormat.PNG, 85, out)
-            "image/png"
-          }
-          else -> {
-            scaled.compress(Bitmap.CompressFormat.JPEG, 82, out)
-            "image/jpeg"
-          }
-        }
+      // WebP supports alpha and shrinks logos ~5-8x vs PNG on ALL supported Android versions (API 24+).
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        scaled.compress(Bitmap.CompressFormat.WEBP_LOSSY, 70, out)
+      } else {
+        @Suppress("DEPRECATION")
+        scaled.compress(Bitmap.CompressFormat.WEBP, 70, out)
+      }
       scaled.recycle()
       val compressed = out.toByteArray()
-      if (compressed.isNotEmpty() && compressed.size < bytes.size) {
-        outMime to compressed
+      if (compressed.isNotEmpty() && (compressed.size < bytes.size || maxDim > maxLogoDimPx)) {
+        "image/webp" to compressed
       } else {
         mime to bytes
       }
@@ -358,11 +430,10 @@ internal class TvLogoCache(context: Context) {
           3 -> "image/jpeg"
           4 -> "image/gif"
           5 -> "image/svg+xml"
-          else -> "image/png"
+          else -> "image/webp"
         }
-      val data = all.copyOfRange(1, all.size)
-      CachedLogo(mime, data)
-    } catch (_: Exception) {
+      CachedLogo(mime, all.copyOfRange(1, all.size))
+    } catch (_: Throwable) {
       null
     }
   }
@@ -376,24 +447,45 @@ internal class TvLogoCache(context: Context) {
           "image/jpeg" -> 3
           "image/gif" -> 4
           "image/svg+xml" -> 5
-          else -> 1
+          else -> 2
         }
       val payload = ByteArray(logo.bytes.size + 1)
       payload[0] = tag
       System.arraycopy(logo.bytes, 0, payload, 1, logo.bytes.size)
-      diskFileFor(url).writeBytes(payload)
+      val dest = diskFileFor(url)
+      val tmp = File(logoDir, "${dest.name}.tmp")
+      tmp.writeBytes(payload)
+      if (!tmp.renameTo(dest)) {
+        dest.writeBytes(payload)
+        tmp.delete()
+      }
+    }
+  }
+
+  private fun pruneOrphansNotIn(urls: List<String>) {
+    runCatching {
+      val keepNames = HashSet<String>(urls.size)
+      for (u in urls) keepNames.add("${sha256(u)}.lg")
+      val files = logoDir.listFiles() ?: return@runCatching
+      for (f in files) {
+        if (f.isFile && (f.name.endsWith(".tmp") || f.name !in keepNames)) {
+          f.delete()
+        }
+      }
     }
   }
 
   private fun pruneDiskCacheIfNeeded() {
-    val files = logoDir.listFiles()?.toList() ?: return
-    var total = files.sumOf { it.length() }
-    if (total <= maxDiskBytes) return
-    val sorted = files.sortedBy { it.lastModified() }
-    for (f in sorted) {
-      if (total <= targetDiskBytes) break
-      val len = f.length()
-      if (f.delete()) total -= len
+    runCatching {
+      val files = logoDir.listFiles()?.toList() ?: return@runCatching
+      var total = files.sumOf { it.length() }
+      if (total <= maxDiskBytes) return@runCatching
+      val sorted = files.sortedBy { it.lastModified() }
+      for (f in sorted) {
+        if (total <= targetDiskBytes) break
+        val len = f.length()
+        if (f.delete()) total -= len
+      }
     }
   }
 
@@ -405,22 +497,20 @@ internal class TvLogoCache(context: Context) {
       "OK",
       mapOf(
         "Access-Control-Allow-Origin" to "*",
-        "Cache-Control" to "public, max-age=604800",
+        "Cache-Control" to "public, max-age=2592000, immutable",
       ),
       ByteArrayInputStream(logo.bytes),
     )
 
   private fun resolveImageMime(headerMime: String?, url: String, bytes: ByteArray): String? {
-    if (headerMime != null && headerMime.startsWith("image/")) {
-      return headerMime
-    }
+    if (headerMime != null && headerMime.startsWith("image/")) return headerMime
     if (headerMime != null && (headerMime.startsWith("text/html") || headerMime.contains("json"))) {
       return null
     }
     val cleanUrl = url.substringBefore('?').substringBefore('#').lowercase()
     return when {
-      cleanUrl.endsWith(".png") -> "image/png"
       cleanUrl.endsWith(".webp") -> "image/webp"
+      cleanUrl.endsWith(".png") -> "image/png"
       cleanUrl.endsWith(".svg") -> "image/svg+xml"
       cleanUrl.endsWith(".gif") -> "image/gif"
       cleanUrl.endsWith(".jpg") || cleanUrl.endsWith(".jpeg") -> "image/jpeg"
@@ -438,6 +528,12 @@ internal class TvLogoCache(context: Context) {
     }
   }
 
+  private fun computeListSig(urls: List<String>): String {
+    val sb = StringBuilder(urls.size * 12)
+    for (u in urls) sb.append(u).append('\n')
+    return "${urls.size}:${sha256(sb.toString())}"
+  }
+
   private fun isHttpUrl(url: String): Boolean =
     url.startsWith("https://", ignoreCase = true) || url.startsWith("http://", ignoreCase = true)
 
@@ -447,8 +543,8 @@ internal class TvLogoCache(context: Context) {
   }
 
   companion object {
-    private const val PRIORITY_ONDEMAND = 0
-    private const val PRIORITY_PRELOAD = 1
+    private const val PREFS_NAME = "rr_logo_cache_meta"
+    private const val KEY_SYNCED_SIG = "synced_playlist_sig"
     private const val MAX_SINGLE_DOWNLOAD_BYTES = 2 * 1024 * 1024
   }
 }

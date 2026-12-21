@@ -3,7 +3,8 @@
 <link rel="preconnect" href="https://raw.githubusercontent.com" crossorigin>
 <script>if(!(window.AndroidTvPlayer&&AndroidTvPlayer.playStream)){var hs=document.createElement('script');hs.async=true;hs.src='https://cdn.jsdelivr.net/npm/hls.js@1.5.7/dist/hls.min.js';hs.onerror=function(){var s=document.createElement('script');s.src='https://cdnjs.cloudflare.com/ajax/libs/hls.js/1.5.7/hls.min.js';s.onerror=function(){window.hlsFail=1};document.head.appendChild(s)};document.head.appendChild(hs);}</script>
 <style>
-*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent;outline:none;font-family:Roboto,-apple-system,"Segoe UI",Arial,sans-serif}
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent;outline:none;font-family:Roboto,-apple-system,"Segoe UI",Arial,sans-serif;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+input,textarea{-webkit-user-select:text;user-select:text;-webkit-touch-callout:default}
 html,body{width:100vw;height:100vh;background:#000;overflow:hidden;position:fixed;top:0;left:0;color:#fff;-webkit-user-select:none;user-select:none;touch-action:none}
 html.native-tv,html.native-tv body,html.native-tv #vc{background:transparent!important}
 html.native-tv #v,html.native-tv #frz{display:none!important}
@@ -324,12 +325,16 @@ function preloadAllLogos(arr){
     if(u&&!seen[u]){seen[u]=1;urls.push(u)}
   }
   if(!urls.length)return;
-  // On native TV, Kotlin TvLogoCache handles background caching with zero WebView GC/RAM overhead.
-  if(nativeTv&&AndroidTvPlayer.preloadLogos){
+  // On native TV, Kotlin TvLogoCache syncs all unique logos once as compact WebP and prunes old M3U orphans.
+  if(nativeTv&&(AndroidTvPlayer.syncPlaylistLogos||AndroidTvPlayer.preloadLogos)){
+    var pSig=urls.length+':'+rrHash(urls.join('\n'));
     clearTimeout(logoPreT);
     logoPreT=setTimeout(function(){
-      try{AndroidTvPlayer.preloadLogos(JSON.stringify(urls))}catch(e){}
-    },260);
+      try{
+        if(AndroidTvPlayer.syncPlaylistLogos)AndroidTvPlayer.syncPlaylistLogos(pSig,JSON.stringify(urls));
+        else AndroidTvPlayer.preloadLogos(JSON.stringify(urls));
+      }catch(e){}
+    },220);
     return;
   }
   clearTimeout(logoQTimer);
@@ -1075,13 +1080,14 @@ function filterSearch(){
 }
 q.addEventListener('input',filterSearch);
 function unlockQ(){
-  q.readOnly=false;inputUnlocked=true;
+  q.readOnly=false;q.removeAttribute('readonly');inputUnlocked=true;
   try{q.focus()}catch(e){}
   try{var vlen=(q.value||'').length;if(q.setSelectionRange)q.setSelectionRange(vlen,vlen)}catch(e){}
   try{if(window.Android&&Android.setInputActive)Android.setInputActive(true)}catch(e){}
   if(window.requestAnimationFrame){
     requestAnimationFrame(function(){if(inputUnlocked&&!q.readOnly){try{q.focus()}catch(e){}}});
   }
+  setTimeout(function(){if(inputUnlocked&&!q.readOnly){try{q.focus()}catch(e){}}},65);
 }
 q.addEventListener('click',function(e){e.stopPropagation();unlockQ()});
 $('allbar').onclick=function(){setCat('All');var j=list.indexOf(cur);fi.chan=j>-1?j+CO:CO;setFocus(fi.chan,true)};
@@ -1188,7 +1194,7 @@ function endMove(save){
 }
 
 function lock(){
-  q.blur();q.readOnly=true;uin.blur();uin.readOnly=true;
+  q.blur();q.readOnly=true;q.setAttribute('readonly','readonly');uin.blur();uin.readOnly=true;uin.setAttribute('readonly','readonly');
   if(inputUnlocked){
     inputUnlocked=false;
     try{if(window.Android&&Android.setInputActive)Android.setInputActive(false)}catch(e){}

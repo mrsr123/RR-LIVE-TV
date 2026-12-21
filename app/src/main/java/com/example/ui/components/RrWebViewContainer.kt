@@ -185,6 +185,7 @@ private class RrAndroidBridge(
   private val onSaveCachedPlaylist: (String) -> Unit,
   private val onReadyNotified: () -> Unit,
   private val onPreloadLogos: (String) -> Unit,
+  private val onSyncPlaylistLogos: (String, String) -> Unit,
 ) {
   @JavascriptInterface
   fun getRemoteConfigJson(): String = getRemoteJson()
@@ -243,6 +244,11 @@ private class RrAndroidBridge(
   }
 
   @JavascriptInterface
+  fun syncPlaylistLogos(playlistSig: String, urlsJson: String) {
+    onSyncPlaylistLogos(playlistSig, urlsJson)
+  }
+
+  @JavascriptInterface
   fun fetchTextAsync(reqId: String, url: String) {
     thread(isDaemon = true, name = "rr-web-fetch") {
       val body = NativeWebFetcher.fetchText(url)
@@ -256,6 +262,7 @@ private class TvMediaBridge(
   private val onStopStream: () -> Unit,
   private val onSetAspectMode: (String) -> Unit,
   private val onPreloadLogos: (String) -> Unit,
+  private val onSyncPlaylistLogos: (String, String) -> Unit,
 ) {
   @JavascriptInterface
   fun playStream(url: String, token: Int) {
@@ -275,6 +282,11 @@ private class TvMediaBridge(
   @JavascriptInterface
   fun preloadLogos(urlsJson: String) {
     onPreloadLogos(urlsJson)
+  }
+
+  @JavascriptInterface
+  fun syncPlaylistLogos(playlistSig: String, urlsJson: String) {
+    onSyncPlaylistLogos(playlistSig, urlsJson)
   }
 }
 
@@ -347,6 +359,7 @@ fun RrWebViewContainer(
   var isLifecyclePaused by remember(mode) { mutableStateOf(false) }
   val activeTvWebView = remember(mode) { arrayOfNulls<WebView>(1) }
   val disposedFlag = remember(mode, renderGeneration) { java.util.concurrent.atomic.AtomicBoolean(false) }
+  val inputActiveRef = remember(mode, renderGeneration) { java.util.concurrent.atomic.AtomicBoolean(false) }
 
   // Enable native RAM/disk WebP logo caching for BOTH TV and Mobile (instant logos + lower WebView RAM).
   val logoCache = remember(mode) { TvLogoCache(context) }
@@ -486,6 +499,11 @@ fun RrWebViewContainer(
         isVerticalScrollBarEnabled = false
         isFocusable = true
         isFocusableInTouchMode = true
+        // Suppress Android's native Copy / Select All / Share bar everywhere except text inputs (e.g. M3U URL box).
+        setOnLongClickListener {
+          val hitType = hitTestResult?.type ?: WebView.HitTestResult.UNKNOWN_TYPE
+          hitType != WebView.HitTestResult.EDIT_TEXT_TYPE && !inputActiveRef.get()
+        }
 
         settings.apply {
           javaScriptEnabled = true
@@ -518,28 +536,40 @@ fun RrWebViewContainer(
             onOpenExternalUrl = { url -> post { latestOpenExternal(url) } },
             onFullscreenChanged = { fs -> post { latestFullscreen(fs) } },
             onInputActiveChanged = { active ->
+              inputActiveRef.set(active)
               post {
                 if (disposedFlag.get()) return@post
                 latestInputActive(active)
                 val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                val insetsCtrl = ViewCompat.getWindowInsetsController(this)
                 if (active) {
-                  requestFocus()
-                  imm?.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
-                  postDelayed({
-                    if (!disposedFlag.get() && imm?.isActive(this) != true) {
+                  val triggerShow: () -> Unit = {
+                    if (!disposedFlag.get() && inputActiveRef.get()) {
                       requestFocus()
-                      requestFocusFromTouch()
+                      insetsCtrl?.show(WindowInsetsCompat.Type.ime())
                       imm?.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
                     }
-                  }, 70L)
+                  }
+                  triggerShow()
                   postDelayed({
-                    if (!disposedFlag.get() && imm?.isActive(this) != true) {
+                    val imeVisible =
+                      ViewCompat.getRootWindowInsets(this)?.isVisible(WindowInsetsCompat.Type.ime()) == true
+                    if (!disposedFlag.get() && inputActiveRef.get() && !imeVisible) {
+                      requestFocusFromTouch()
+                      triggerShow()
+                    }
+                  }, 90L)
+                  postDelayed({
+                    val imeVisible =
+                      ViewCompat.getRootWindowInsets(this)?.isVisible(WindowInsetsCompat.Type.ime()) == true
+                    if (!disposedFlag.get() && inputActiveRef.get() && !imeVisible) {
                       requestFocus()
                       @Suppress("DEPRECATION")
                       imm?.showSoftInput(this, InputMethodManager.SHOW_FORCED)
                     }
-                  }, 180L)
+                  }, 220L)
                 } else {
+                  insetsCtrl?.hide(WindowInsetsCompat.Type.ime())
                   imm?.hideSoftInputFromWindow(windowToken, 0)
                 }
               }
@@ -582,6 +612,7 @@ fun RrWebViewContainer(
             onSaveCachedPlaylist = { txt -> PlaylistDiskCache.save(context, mode, txt) },
             onReadyNotified = { post { if (!disposedFlag.get()) latestInitialReady() } },
             onPreloadLogos = { urlsJson -> logoCache.preloadFromJson(urlsJson) },
+            onSyncPlaylistLogos = { sig, urlsJson -> logoCache.syncPlaylistLogos(sig, urlsJson) },
           )
         addJavascriptInterface(bridge, "Android")
         if (tvPlayer != null) {
@@ -592,6 +623,7 @@ fun RrWebViewContainer(
               onStopStream = { tvPlayer.stopStream() },
               onSetAspectMode = { aspect -> post { tvAspectMode = aspect } },
               onPreloadLogos = { urlsJson -> logoCache.preloadFromJson(urlsJson) },
+              onSyncPlaylistLogos = { sig, urlsJson -> logoCache.syncPlaylistLogos(sig, urlsJson) },
             ),
             "AndroidTvPlayer",
           )
